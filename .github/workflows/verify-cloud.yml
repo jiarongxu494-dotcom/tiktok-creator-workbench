@@ -28,10 +28,13 @@ jobs:
           status, raw = request('/')
           assert status == 200 and b'CreatorWebAI' in raw, 'Production workbench did not load'
           status, raw = request('/api/creator/health')
+          print('health HTTP', status)
+          assert status == 200, raw.decode('utf-8', errors='replace')[:400]
           health = json.loads(raw)
           assert status == 200 and health.get('ok'), str(health)[:300]
           start = time.monotonic()
           status, raw = request('/api/creator/collect', {'handle': 'jaxsonsk8s'})
+          print('collection HTTP', status)
           body = json.loads(raw)
           evidence = body.get('result', {})
           posts = evidence.get('posts', [])
