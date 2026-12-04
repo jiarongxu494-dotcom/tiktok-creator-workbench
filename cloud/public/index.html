@@ -1243,7 +1243,7 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
       try{response=await fetch((root.CREATOR_CLOUD_URL||location.origin)+'/api/creator/'+action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Workbench-Client':'tiktok-creator-web',...(csrf?{'x-suda-csrf-token':csrf}:{})},body:JSON.stringify(data),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(180000)]):AbortSignal.timeout(180000)});}
       catch(error){if(signal?.aborted)throw error;throw Object.assign(Error('云端采集连接未完成，请检查网络后重试。'),{pauseBatch:true});}
       const result=await response.json().catch(()=>null);
-      if(!response.ok||!result?.ok){const message=result?.message||result?.error?.message||'云端返回异常，请稍后重试。';throw Object.assign(Error(message),{pauseBatch:[401,403,429,502,503].includes(response.status)||/云端暂时无法连接 TikTok|AI API 返回 HTTP|AI 服务商：|AI 未返回完整回答/.test(message)});}
+      if(!response.ok||!result?.ok){const message=result?.message||result?.error?.message||'云端返回异常，请稍后重试。';throw Object.assign(Error(message),{pauseBatch:response.status>=500||[401,403,429].includes(response.status)||!result||/云端暂时无法连接 TikTok|AI API 返回 HTTP|AI 服务商：|AI 未返回完整回答/.test(message)});}
       return result.result;
     }
     async function configure(data){
@@ -1501,12 +1501,12 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
 <tr><td><span class="badge bad">不合格</span></td><td>不适合合作，填写原因和拦截范围</td><td>审核不合格达人 → 人工审核不合格</td></tr>
 </tbody></table></div><p class="hint">AI 的“优先建联 / 可尝试 / 不建议 / 待核实”是建议。人工审核标签决定名单去向；改标签会自动归位。</p></section>
 <div class="help-grid">
-<details class="card help-card" open><summary>① 每日达人筛选</summary><ol><li>上传最新总表 Excel。上线表选填，只读 all_videos。</li><li>填店铺、主产品；需要时添加备用产品。</li><li>导入名单，或“批量粘贴ID” → 预览 → 确认。支持 FastMoss 和 TK 后台抓取 CSV，原表头可直接导入。</li><li>点“开始查重匹配”，再做 AI 判断、人工审核。</li></ol><p class="hint">批次可重命名。“到期待复评”汇集满15天的下次合作达人，重新载入总表查重即可。TK 的粉丝画像是受众信息；数据周期以后台筛选为准。</p></details>
+<details class="card help-card" open><summary>① 每日达人筛选</summary><ol><li>${root.CreatorStore?.mode==='browser'?'上传最新总表 Excel。':'读取飞书总表；失败可导出 Excel 后“手动上传”。'}上线表选填，只读 all_videos。</li><li>填店铺、主产品；需要时添加备用产品。</li><li>导入名单，或“批量粘贴ID” → 预览 → 确认。支持 FastMoss 和 TK 后台抓取 CSV，原表头可直接导入。</li><li>点“开始查重匹配”，再做 AI 判断、人工审核。</li></ol><p class="hint">批次可重命名。“到期待复评”汇集满15天的下次合作达人，重新载入总表查重即可。TK 的粉丝画像是受众信息；数据周期以后台筛选为准。</p></details>
 <details class="card help-card" open><summary>② 查重结果与规则</summary><dl class="help-definitions"><dt>符合去重 / 沉睡达人</dt><dd>可继续审核；沉睡达人需确认是否值得重新合作。</dd><dt>需核实 / 查重未通过</dt><dd>看原因，补资料或等保护期结束后再查。</dd></dl><ul><li>按账号、店铺、型号、资源归属查重；AD600S 与 ArtiDiag600S 同型号。同批重复保留首条。</li><li>未回复：总表邀约满15天、本机发送满14天可重评；同店铺有效互动3个月内保护原BD。</li><li>旧同型号合作拦截；其他型号可复评。上线日不等于最近成交日；人工不合格按指定范围拦截。</li></ul></details>
-<details class="card help-card" open><summary>③ AI 判断</summary><ol><li>首次配置自己的 API 地址、模型和 Key；云端自动采集，无需扩展。</li><li>筛选待审核达人 → “AI判断” → 填产品要求，共同限制选填。</li><li>看结论、证据，再选择人工审核标签。</li></ol><p class="hint">改要求保留旧结论。单人重判只处理本人；“全部重新判断”处理当前筛选内待审核达人。详情可编辑、补封面，图片点击放大；AI依据简介、标题、封面初筛。</p></details>
+<details class="card help-card" open><summary>③ AI 判断</summary><ol><li>${root.CreatorStore?.mode==='browser'?'首次填写自己的 API 地址、模型和 Key，点击测试连接；无需扩展。':'首次配置 API，加载副本扩展并连接。'}</li><li>筛选待审核达人 → “AI判断” → 填产品要求，共同限制选填。</li><li>看结论、证据，再选择人工审核标签。</li></ol><p class="hint">改要求保留旧结论。单人重判只处理本人；“全部重新判断”处理当前筛选内待审核达人。详情可编辑、补封面，图片点击放大；AI依据简介、标题、封面初筛。</p></details>
 <details class="card help-card" open><summary>④ 今日建联名单</summary><ol><li>按日期、性别、语言、审核标签筛选。</li><li>联系后改“已发送”，回复后继续更新；“已申样”自动进入个人库。</li><li>备用产品可输入搜索总表型号；沉睡达人更换型号后，点“重新查重（仅此达人）”，通过再确认。</li></ol><p class="hint">改审核标签自动归位。全选筛选结果包含所有分页，表头勾选只选当前页。</p></details>
-<details class="card help-card"><summary>⑤ 审核不合格达人</summary><ol><li>人工审核不合格：查看原因，误标可撤回。</li><li>查重未通过：查看拦截原因，条件变化后重新查重。</li><li>下次合作：满15天自动回“每日筛选 → 到期待复评”，保留旧 AI 结论；网页关闭时下次打开补处理。</li></ol></details>
-<details class="card help-card"><summary>⑥ 数据源、飞书同步与备份</summary><ol><li>打开网页即可使用。数据源可按批次查看、导出。</li><li>总表手动上传；个人库导出 Excel 后可导入飞书。</li><li>侧栏可备份、恢复；误删先看回收站。数据保存在当前浏览器；换电脑或清理网站数据前，导出业务备份。</li></ol><p class="hint">总表刷新后需重载；业务记录自动保存。上线表“停用”后不参与参考。</p></details>
+<details class="card help-card"><summary>⑤ 审核不合格达人</summary><ol><li>人工审核不合格：查看原因，误标可撤回。</li><li>查重未通过：查看拦截原因，条件变化后重新查重。</li><li>下次合作：满15天自动回“每日筛选 → 到期待复评”，保留旧 AI 结论；${root.CreatorStore?.mode==='browser'?'网页关闭时下次打开补处理。':'服务关闭时下次启动补处理。'}</li></ol></details>
+<details class="card help-card"><summary>⑥ 数据源、飞书同步与备份</summary><ol><li>${root.CreatorStore?.mode==='browser'?'打开网址即可使用；当前网络需能访问该网址。':'启动“打开改版副本.cmd”，允许网页访问本地网络。'}数据源可按批次查看、导出。</li><li>${root.CreatorStore?.mode==='browser'?'总表手动上传；个人库导出 Excel 后可导入飞书。':'个人库“飞书同步” → 对应字段 → 预览 → 确认。读取总表用于查重，同步用于回写。'}</li><li>侧栏可备份、恢复；误删先看回收站。${root.CreatorStore?.mode==='browser'?'名单和结论保存在各自浏览器，换电脑或清理网站数据前导出业务备份。':'业务数据保存在本机，换电脑需迁移备份。'}</li></ol><p class="hint">总表刷新后需重载；业务记录自动保存。上线表“停用”后不参与参考。</p></details>
 </div><p class="help-updated">说明随功能同步更新 · 2026-12-04</p>`;})(globalThis);
 
 (function(root){root.CreatorFeishuUI=function({D,C,ui,esc,modal,toast,busy}){

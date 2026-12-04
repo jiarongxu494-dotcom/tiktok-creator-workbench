@@ -15,7 +15,7 @@ export default async function handler(request: ApiRequest, response: ServerRespo
     response.end(JSON.stringify(body));
   };
   if (action === 'health' && request.method === 'GET') {
-    send(200, { ok: true, result: { version: 'creator-vercel-1', region: process.env.VERCEL_REGION || '' } });
+    send(200, { ok: true, result: { version: 'creator-vercel-2', region: process.env.VERCEL_REGION || '', revision: process.env.VERCEL_GIT_COMMIT_SHA || '' } });
     return;
   }
   if (request.method !== 'POST') {

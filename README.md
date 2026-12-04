@@ -1,15 +1,17 @@
 # 达人建联工作台
 
-网页：https://jiarongxu494-dotcom.github.io/tiktok-creator-workbench/
+免安装网页版：https://tiktok-creator-workbench-web.vercel.app/
 
 ## 使用
 
-1. 在自己的 Windows 电脑启动本机工作台服务。
-2. 打开上述网页；浏览器询问访问本地网络时选择允许。
-3. AI 判断需安装 browser-extension.zip 中的扩展，并配置自己电脑上的 API 与飞书授权。
+1. 用 Edge 或 Chrome 打开网址，上传最新总表 Excel，再导入名单、查重。
+2. AI 判断首次填写使用者自己的 API 地址、模型和 Key，无需安装扩展或本机服务。
+3. 人工审核后跟进建联；定期导出业务备份，迁移电脑时导入。
 
-GitHub 仅托管通用网页和扩展。达人名单、AI 判断、账号配置、API Key、备份均保存在各自电脑，不在本仓库；本站不提供团队共享数据库。当前电脑未安装本机服务时，网页会给出连接说明。
+名单和判断保存在各自浏览器；Key 仅在当前标签页会话使用。云端无业务数据库，不保存名单或凭据。自动采集仅读取 TikTok 公开样本，私密或限制访问账号会显示原因。网络须能连接 Vercel 网址，部分网络下访问需开启 VPN。AI 判断还需要服务商允许当前模型和请求；简单连接测试成功不代表完整图文判断有权限。
+
+原 GitHub Pages 页面及根目录扩展仍保留原本的本机服务版本，不是免安装版入口。
 
 ## 更新
 
-只更新通用 index.html 和 browser-extension.zip，保持不包含任何本机业务数据。
+免安装版源码在 `cloud/`，Vercel 项目根目录设为 `cloud`。不提交业务数据库、名单、备份、API Key 或授权文件。

@@ -10,12 +10,12 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - name: Verify production page and real public collection
         shell: python
         run: |
-          import json, urllib.request, urllib.error, time
+          import json, urllib.request, urllib.error, time, os
           base = 'https://tiktok-creator-workbench-web.vercel.app'
           def request(path, body=None):
               data = None if body is None else json.dumps(body).encode()
@@ -27,11 +27,20 @@ jobs:
                   return e.code, e.read()
           status, raw = request('/')
           assert status == 200 and b'CreatorWebAI' in raw, 'Production workbench did not load'
-          status, raw = request('/api/creator/health')
+          health = {}
+          for attempt in range(16):
+              status, raw = request('/api/creator/health')
+              try:
+                  health = json.loads(raw)
+              except (ValueError, TypeError):
+                  health = {}
+              if status == 200 and health.get('result', {}).get('revision') == os.environ['GITHUB_SHA']:
+                  break
+              time.sleep(10)
           print('health HTTP', status)
           assert status == 200, raw.decode('utf-8', errors='replace')[:400]
-          health = json.loads(raw)
           assert status == 200 and health.get('ok'), str(health)[:300]
+          assert health.get('result', {}).get('revision') == os.environ['GITHUB_SHA'], 'Latest deployment is not ready'
           start = time.monotonic()
           status, raw = request('/api/creator/collect', {'handle': 'jaxsonsk8s'})
           print('collection HTTP', status)

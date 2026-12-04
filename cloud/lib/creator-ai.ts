@@ -39,8 +39,9 @@ export async function callCreatorModel(
   ];
   const body = responses ? {
     model: config.model, instructions: testing ? 'Return the requested JSON only.' : SYSTEM,
-    input: [{ role: 'user', content }], text: { format: { type: 'json_object' } },
-    max_output_tokens: testing ? 80 : 4500, store: false, stream: false,
+    // Some compatible gateways reject optional format/token settings despite accepting Responses.
+    // Request JSON in the prompt and validate the completed answer with the same schema below.
+    input: [{ role: 'user', content }], store: false, stream: false,
   } : {
     model: config.model, messages: [
       { role: 'system', content: testing ? 'Return the requested JSON only.' : SYSTEM },
@@ -68,7 +69,11 @@ export async function callCreatorModel(
       } catch { /* Ignore stream metadata, never use unfinished deltas as final output. */ }
     }
   }
-  if (value.upstreamError) throw new Error('AI 服务商：' + String(value.upstreamError).replaceAll(config.apiKey, '[已隐藏]').slice(0, 240));
+  const upstreamError: unknown = value.upstreamError || value.error;
+  if (upstreamError) {
+    const message: string = upstreamMessage(upstreamError).replaceAll(config.apiKey, '[已隐藏]').slice(0, 240);
+    throw new Error('AI 服务商：' + (/Model is blocked/iu.test(message) ? '当前模型或请求未获服务商许可（Model is blocked），请核对模型权限。' : message));
+  }
   let output: string = '';
   if (responses && value.status === 'completed' && Array.isArray(value.output)) {
     output = value.output.flatMap((item: unknown) => {
