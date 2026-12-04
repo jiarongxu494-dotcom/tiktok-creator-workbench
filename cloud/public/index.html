@@ -1298,7 +1298,9 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
           job.phase='主页已读取，AI正在判断';await saveJob();
           const target={store:row.store,product:job.product,requirements:job.requirements,productProfiles:job.productProfiles,globalContext:job.globalContext};
           const imported={source:row.source,sourceTemplate:row.sourceTemplate,creatorCategory:row.creatorCategory,country:row.country,followers:row.followers,gmv:row.gmv,sales:row.sales,views:row.views,engagementRate:row.engagementRate};
-          const judgment=await cloud('judge',{config:{baseUrl:config.baseUrl,model:config.model,protocol:config.protocol,apiKey},target,evidence,imported},signal);
+          const modelEvidence={status:evidence.status,handle:evidence.handle,url:evidence.url,bio:evidence.bio,followers:evidence.followers,
+            posts:evidence.posts.map(({id,url,caption,views})=>({id,url,caption,views})),limitations:evidence.limitations,images:evidence.images};
+          const judgment=await cloud('judge',{config:{baseUrl:config.baseUrl,model:config.model,protocol:config.protocol,apiKey},target,evidence:modelEvidence,imported},signal);
           review={...judgment,status:'complete',model:config.model,evidence};
         }catch(error){if(signal.aborted)break;job.failed++;review={status:'unverified',decision:'待核实',reason:cleanError(error),tags:['待核实'],model:config.model,evidence:evidence?.status==='ok'?evidence:null};if(error.pauseBatch)interrupted=cleanError(error);}
         const command=await D.get('meta','ai-job');if(signal.aborted||command?.state==='stopping')break;

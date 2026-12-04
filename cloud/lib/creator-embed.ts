@@ -89,6 +89,7 @@ export async function collectCreator(handle: string): Promise<PublicEvidence> {
     throw failure instanceof Error ? failure : new Error('公开主页读取未完成，请重试');
   }
   // Download actual covers now; remote signed URLs expire. Keep browser evidence portable.
+  let coverBytes: number = 0;
   for (let offset: number = 0; offset < evidence.posts.length; offset += 4) {
     await Promise.all(evidence.posts.slice(offset, offset + 4).map(async (post: PublicVideo) => {
       const url: string = post.coverStatus;
@@ -98,13 +99,19 @@ export async function collectCreator(handle: string): Promise<PublicEvidence> {
         const image = await publicHttps(url, { maxBytes: 295000, timeout: 8000 });
         const mime: string = image.contentType.split(';')[0];
         if (image.status !== 200 || !['image/jpeg', 'image/png', 'image/webp'].includes(mime)) return;
+        if (coverBytes + image.body.byteLength > 1800000) {
+          post.coverStatus = '本次封面总量已达传输上限';
+          return;
+        }
+        coverBytes += image.body.byteLength;
         post.thumbnail = `data:${mime};base64,${image.body.toString('base64')}`;
-        post.preview = post.thumbnail;
         post.coverStatus = 'available';
       } catch { /* A missing cover must not discard the verified profile and works. */ }
     }));
   }
   evidence.images = evidence.posts.filter((post: PublicVideo) => !!post.thumbnail).slice(0, 4)
     .map((post: PublicVideo) => ({ label: `作品 ${post.id}：${post.caption.slice(0, 60)}`, dataUrl: post.thumbnail }));
+  // The sample and preview use the main post's thumbnail in the browser. Avoid repeating base64 payloads.
+  evidence.sample.selected = evidence.posts.map((post: PublicVideo) => ({ ...post, thumbnail: '', preview: '' }));
   return evidence;
 }
