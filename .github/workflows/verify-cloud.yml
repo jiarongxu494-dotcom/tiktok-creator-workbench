@@ -1,0 +1,47 @@
+name: Verify hosted creator workbench
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'cloud/**'
+      - '.github/workflows/verify-cloud.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify production page and real public collection
+        shell: python
+        run: |
+          import json, urllib.request, urllib.error, time
+          base = 'https://tiktok-creator-workbench-web.vercel.app'
+          def request(path, body=None):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(base + path, data=data, headers={'Content-Type': 'application/json'})
+              try:
+                  with urllib.request.urlopen(req, timeout=170) as r:
+                      return r.status, r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()
+          status, raw = request('/')
+          assert status == 200 and b'CreatorWebAI' in raw, 'Production workbench did not load'
+          status, raw = request('/api/creator/health')
+          health = json.loads(raw)
+          assert status == 200 and health.get('ok'), str(health)[:300]
+          start = time.monotonic()
+          status, raw = request('/api/creator/collect', {'handle': 'jaxsonsk8s'})
+          body = json.loads(raw)
+          evidence = body.get('result', {})
+          posts = evidence.get('posts', [])
+          result = {'health': health.get('result'), 'page': 'loaded', 'status': status,
+                    'handle': evidence.get('handle'), 'posts': len(posts),
+                    'covers': sum(bool(p.get('thumbnail')) for p in posts),
+                    'images': len(evidence.get('images', [])),
+                    'seconds': round(time.monotonic() - start),
+                    'error': body.get('error', {}).get('message')}
+          print(json.dumps(result, ensure_ascii=False))
+          assert status == 200 and evidence.get('status') == 'ok', 'Public collection failed: ' + str(result)
+          assert evidence.get('handle') == 'jaxsonsk8s' and len(posts) > 0
+          assert result['covers'] > 0, 'No cover was retrieved'
