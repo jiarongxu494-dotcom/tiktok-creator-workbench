@@ -1222,12 +1222,13 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
     const C=root.CreatorCore,NAME='creator-web-ai',KEY='creator-web-api-key';
     const defaults={baseUrl:'https://api.openai.com/v1',model:'',protocol:'responses',productContext:'请按产品用途、目标市场和你填写的条件，依据实际公开主页证据判断。',productProfiles:[],globalContext:''};
     let config,apiKey='',job=null,running=null,controller=null,initializing;
+    const endpoint=value=>new URL(value).href.replace(/\/+$/,'').replace(/\/(responses|chat\/completions)$/,'');
     const cleanError=(error,key=apiKey)=>String(error?.message||error||'请求未完成').replaceAll(key||'\u0000','[已隐藏]').slice(0,800);
     const eligible=row=>row&&!row.deletedAt&&['pass','dormant'].includes(row.match?.status)&&(!row.audit||row.audit==='待审核');
     const signature=row=>JSON.stringify([C.storeKey(row.store),C.productKey(row.product)]);
     async function init(){if(!initializing)initializing=(async()=>{
       config={...defaults,...await D.get('meta','web-ai-config')};
-      try{const saved=JSON.parse(sessionStorage.getItem(KEY)||'null');if(saved?.origin===new URL(config.baseUrl).origin)apiKey=saved.key||'';}catch{}
+      try{const saved=JSON.parse(sessionStorage.getItem(KEY)||'null');if(saved?.endpoint===endpoint(config.baseUrl))apiKey=saved.key||'';}catch{}
       job=await D.get('meta','ai-job');
       if(['running','pausing','stopping'].includes(job?.state)){
         const locks=await navigator.locks?.query?.();
@@ -1265,11 +1266,12 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
       if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash)throw Error('API地址须使用HTTPS，且不能包含密码或查询参数。');
       if(!String(data.model||'').trim()||!['chat','responses'].includes(data.protocol))throw Error('请填写模型并选择接口类型。');
       const key=String(data.apiKey||'').trim();if(key.length>4096||/[\r\n]/.test(key))throw Error('API Key格式不正确。');
-      if(!key&&!data.clearKey&&apiKey&&new URL(config.baseUrl).origin!==url.origin)throw Error('更换API服务商时请填写新的Key。');
+      const baseUrl=endpoint(url.href),protocol=/\/chat\/completions\/?$/.test(url.pathname)?'chat':/\/responses\/?$/.test(url.pathname)?'responses':data.protocol;
+      if(!key&&!data.clearKey&&apiKey&&endpoint(config.baseUrl)!==baseUrl)throw Error('更换API地址时请填写对应的新Key。');
       apiKey=data.clearKey?'':key||apiKey;
-      config={...config,id:'web-ai-config',baseUrl:url.href.replace(/\/+$/,'').replace(/\/(responses|chat\/completions)$/,''),model:String(data.model).trim(),protocol:data.protocol};
+      config={...config,id:'web-ai-config',baseUrl,model:String(data.model).trim(),protocol};
       await D.put('meta',config);
-      try{apiKey?sessionStorage.setItem(KEY,JSON.stringify({origin:url.origin,key:apiKey})):sessionStorage.removeItem(KEY);}catch{}
+      try{apiKey?sessionStorage.setItem(KEY,JSON.stringify({endpoint:baseUrl,key:apiKey})):sessionStorage.removeItem(KEY);}catch{}
       return publicConfig();
     }
     function profiles(data){
@@ -1518,7 +1520,7 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
 <div class="help-grid">
 <details class="card help-card" open><summary>① 每日达人筛选</summary><ol><li>${root.CreatorStore?.mode==='browser'?'上传最新总表 Excel。':'读取飞书总表；失败可导出 Excel 后“手动上传”。'}上线表选填，只读 all_videos。</li><li>填店铺、主产品；需要时添加备用产品。</li><li>导入名单，或“批量粘贴ID” → 预览 → 确认。支持 FastMoss 和 TK 后台抓取 CSV，原表头可直接导入。</li><li>点“开始查重匹配”，再做 AI 判断、人工审核。</li></ol><p class="hint">批次可重命名。“到期待复评”汇集满15天的下次合作达人，重新载入总表查重即可。TK 的粉丝画像是受众信息；数据周期以后台筛选为准。</p></details>
 <details class="card help-card" open><summary>② 查重结果与规则</summary><dl class="help-definitions"><dt>符合去重 / 沉睡达人</dt><dd>可继续审核；沉睡达人需确认是否值得重新合作。</dd><dt>需核实 / 查重未通过</dt><dd>看原因，补资料或等保护期结束后再查。</dd></dl><ul><li>按账号、店铺、型号、资源归属查重；AD600S 与 ArtiDiag600S 同型号。同批重复保留首条。</li><li>未回复：总表邀约满15天、本机发送满14天可重评；同店铺有效互动3个月内保护原BD。</li><li>旧同型号合作拦截；其他型号可复评。上线日不等于最近成交日；人工不合格按指定范围拦截。</li></ul></details>
-<details class="card help-card" open><summary>③ AI 判断</summary><ol><li>${root.CreatorStore?.mode==='browser'?'首次填写自己的 API 地址、模型和 Key，点击测试连接；无需扩展。':'首次配置 API，加载副本扩展并连接。'}</li><li>筛选待审核达人 → “AI判断” → 填产品要求，共同限制选填。</li><li>看结论、证据，再选择人工审核标签。</li></ol><p class="hint">改要求保留旧结论。单人重判只处理本人；“全部重新判断”处理当前筛选内待审核达人。详情可编辑、补封面，图片点击放大；AI依据简介、标题、封面初筛。</p></details>
+<details class="card help-card" open><summary>③ AI 判断</summary><ol><li>${root.CreatorStore?.mode==='browser'?'填写自己的 API 地址、模型和 Key → 测试连接。支持 OpenAI 官方及 Codex / OpenAI 兼容 API；模型须支持图片，订阅登录不能代替 Key。无需扩展或原电脑。':'首次配置 API，加载副本扩展并连接。'}</li><li>筛选待审核达人 → “AI判断” → 填产品要求，共同限制选填。</li><li>看结论、证据，再选择人工审核标签。</li></ol><p class="hint">改要求保留旧结论。单人重判只处理本人；“全部重新判断”处理当前筛选内待审核达人。详情可编辑、补封面，图片点击放大；AI依据简介、标题、封面初筛。</p></details>
 <details class="card help-card" open><summary>④ 今日建联名单</summary><ol><li>按日期、性别、语言、审核标签筛选。</li><li>联系后改“已发送”，回复后继续更新；“已申样”自动进入个人库。</li><li>备用产品可输入搜索总表型号；沉睡达人更换型号后，点“重新查重（仅此达人）”，通过再确认。</li></ol><p class="hint">改审核标签自动归位。全选筛选结果包含所有分页，表头勾选只选当前页。</p></details>
 <details class="card help-card"><summary>⑤ 审核不合格达人</summary><ol><li>人工审核不合格：查看原因，误标可撤回。</li><li>查重未通过：查看拦截原因，条件变化后重新查重。</li><li>下次合作：满15天自动回“每日筛选 → 到期待复评”，保留旧 AI 结论；${root.CreatorStore?.mode==='browser'?'网页关闭时下次打开补处理。':'服务关闭时下次启动补处理。'}</li></ol></details>
 <details class="card help-card"><summary>⑥ 数据源、飞书同步与备份</summary><ol><li>${root.CreatorStore?.mode==='browser'?'打开网址即可使用；当前网络需能访问该网址。':'启动“打开改版副本.cmd”，允许网页访问本地网络。'}数据源可按批次查看、导出。</li><li>${root.CreatorStore?.mode==='browser'?'总表手动上传；个人库导出 Excel 后可导入飞书。':'个人库“飞书同步” → 对应字段 → 预览 → 确认。读取总表用于查重，同步用于回写。'}</li><li>侧栏可备份、恢复；误删先看回收站。${root.CreatorStore?.mode==='browser'?'名单和结论保存在各自浏览器，换电脑或清理网站数据前导出业务备份。':'业务数据保存在本机，换电脑需迁移备份。'}</li></ol><p class="hint">总表刷新后需重载；业务记录自动保存。上线表“停用”后不参与参考。</p></details>
@@ -1587,10 +1589,10 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
         if(version!==lastVersion&&!ui.busy){await loadRows();if(document.getElementById('table'))renderTable();lastVersion=version;}
       }catch(e){unavailable='AI 后台暂不可用：'+e.message;}finally{polling=false;refreshControls();}}
     async function settings(){await status();const c=config||{baseUrl:'https://api.openai.com/v1',model:'',protocol:'responses'};
-      modal('接入 AI API',`<p>填写你有权限使用的 API。模型须支持图片输入及 JSON 输出，调用按服务商计费。</p><div class="fields ai-settings"><label class="field wide">API Base URL<input id="ai-base" type="url" value="${esc(c.baseUrl)}" placeholder="https://api.openai.com/v1" autocomplete="off"></label><label class="field">接口类型<select id="ai-protocol"><option value="responses" ${c.protocol==='responses'?'selected':''}>OpenAI Responses</option><option value="chat" ${c.protocol==='chat'?'selected':''}>兼容 Chat Completions</option></select></label><label class="field">模型名称<input id="ai-model" value="${esc(c.model)}" placeholder="填写服务商实际提供的模型 ID" autocomplete="off"></label><label class="field wide">API Key${c.hasKey?' · 已保存，留空保留原 Key':''}<input id="ai-key" type="password" value="" placeholder="${c.hasKey?'留空保留已保存的 Key':'输入 API Key'}" autocomplete="new-password"></label></div><p class="hint">产品型号和筛选要求会在每次点击“AI 判断”后填写；默认产品跟随上方“设置本次建联目标”，也可在 AI 判断弹窗中切换。只发送本次达人的公开主页内容、截图及必要导入指标。API Key 仅在当前标签页会话中使用，不进入名单和业务备份；关闭标签页后需重新填写。</p><p class="hint">ChatGPT / Codex 的订阅与 API 单独计费；这里需要你填写可用的 API Key。点击 AI 判断，云端自动读取公开主页，无需安装扩展；保持工作台网页打开。</p><p id="ai-settings-message" role="status"></p>`,`<button data-action="ai-test">保存并测试连接</button><button class="primary" data-action="ai-save">保存配置</button>${c.hasKey?'<button class="danger" data-action="ai-clear-key">清除 Key</button>':''}`);
+      modal('接入 AI API',`<p>支持 OpenAI 官方及 Codex / OpenAI 兼容 API。填写你自己的地址、模型和 Key，模型须支持图片输入，费用由你的 API 账户承担。</p><div class="fields ai-settings"><label class="field wide">API Base URL<input id="ai-base" type="url" value="${esc(c.baseUrl)}" placeholder="https://api.openai.com/v1" autocomplete="off"></label><label class="field">接口类型<select id="ai-protocol"><option value="responses" ${c.protocol==='responses'?'selected':''}>OpenAI Responses</option><option value="chat" ${c.protocol==='chat'?'selected':''}>兼容 Chat Completions</option></select></label><label class="field">模型名称<input id="ai-model" value="${esc(c.model)}" placeholder="填写服务商实际提供的模型 ID" autocomplete="off"></label><label class="field wide">API Key${c.hasKey?' · 已保存，留空保留原 Key':''}<input id="ai-key" type="password" value="" placeholder="${c.hasKey?'留空保留已保存的 Key':'输入 API Key'}" autocomplete="new-password"></label></div><p class="hint">产品型号和筛选要求会在每次点击“AI 判断”后填写；默认产品跟随上方“设置本次建联目标”，也可在 AI 判断弹窗中切换。只发送本次达人的公开主页内容、截图及必要导入指标。API Key 仅在当前标签页会话中使用，不进入名单和业务备份；关闭标签页后需重新填写。</p><p class="hint">官方 OpenAI 地址为 https://api.openai.com/v1；兼容网关请用服务商给你的地址和模型。可直接粘贴以 /responses 或 /chat/completions 结尾的完整地址，自动识别接口类型。ChatGPT / Codex 订阅登录不能代替 API Key。点击 AI 判断，云端自动读取公开主页，无需安装扩展；保持工作台网页打开。</p><p id="ai-settings-message" role="status"></p>`,`<button data-action="ai-test">保存并测试连接</button><button class="primary" data-action="ai-save">保存配置</button>${c.hasKey?'<button class="danger" data-action="ai-clear-key">清除 Key</button>':''}`);
     }
     async function save(test=false,clearKey=false){const msg=document.getElementById('ai-settings-message');if(msg)msg.textContent=test?'正在保存并测试 API…':'正在保存…';
-      try{config=await D.ai('config',{baseUrl:document.getElementById('ai-base').value,model:document.getElementById('ai-model').value,protocol:document.getElementById('ai-protocol').value,apiKey:document.getElementById('ai-key').value,clearKey});document.getElementById('ai-key').value='';const result=test?await D.ai('test'):null;if(msg)msg.textContent=result?.message||(clearKey?'已清除 Key。':'配置已保存。');refreshControls();renderTable();}
+      try{config=await D.ai('config',{baseUrl:document.getElementById('ai-base').value,model:document.getElementById('ai-model').value,protocol:document.getElementById('ai-protocol').value,apiKey:document.getElementById('ai-key').value,clearKey});document.getElementById('ai-key').value='';document.getElementById('ai-base').value=config.baseUrl;document.getElementById('ai-protocol').value=config.protocol;const result=test?await D.ai('test'):null;if(msg)msg.textContent=result?.message||(clearKey?'已清除 Key。':'配置已保存。');refreshControls();renderTable();}
       catch(e){if(msg)msg.textContent=e.message;throw e;}
     }
     const aiContextDefault=()=>config?.productContext||'TOPDON AD600S / ArtiDiag600S，OBD2 scanner 汽车诊断工具。目标为美国英语区，合作方式为寄样＋佣金。优先汽车维修、DIY养车、实车故障诊断及工具讲解达人。';
