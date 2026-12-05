@@ -4,7 +4,7 @@ import {publicHttps} from './public-https';
 
 export const FEISHU_ORIGIN:string=process.env.FEISHU_APP_ORIGIN||'https://tiktok-creator-workbench-web.vercel.app';
 export const CALLBACK:string=FEISHU_ORIGIN+'/api/feishu?action=callback';
-export const SCOPES:string='auth:user.id:read offline_access sheets:spreadsheet:read sheets:spreadsheet.meta:read wiki:node:read base:app:create base:app:read base:table:create base:table:read base:field:read base:field:update base:record:read base:record:create base:record:update';
+export const SCOPES:string='offline_access sheets:spreadsheet:read sheets:spreadsheet.meta:read wiki:node:read base:app:create base:app:read base:table:create base:table:read base:field:read base:field:update base:record:read base:record:create base:record:update';
 const SESSION:string='__Host-creator-feishu',STATE:string='__Host-creator-feishu-state';
 interface LoginState {state:string;verifier:string;expiresAt:number}
 export interface FeishuSession {accessToken:string;refreshToken:string;expiresAt:number;refreshExpiresAt:number;openId:string;name:string}
