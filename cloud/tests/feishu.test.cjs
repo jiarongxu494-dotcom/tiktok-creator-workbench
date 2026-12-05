@@ -51,3 +51,14 @@ test('native resolver rejects arbitrary hosts and requests bounded computed shee
 test('native field updates use PUT and preserve option identifiers',async()=>{
  await fake(async(url,opts)=>{assert.equal(opts.method,'PUT');assert.equal(JSON.parse(opts.body).property.options[0].id,'opt');return ok({});},()=>nativeAction({action:'options',baseToken:'app',tableId:'tbl',expectedOpenId:'userA',fieldId:'fld',fieldName:'状态',fieldType:3,options:[{id:'opt',name:'已申样'}]},'access'));
 });
+test('documented long OAuth tokens fit secure cookies and missing or altered parts are rejected',async()=>{
+ const begin=response(),url=new URL(auth.beginLogin(begin)),stateCookie=begin.headers['Set-Cookie'][0].split(';')[0];
+ const access=crypto.randomBytes(3000).toString('base64url'),refresh=crypto.randomBytes(3000).toString('base64url');
+ await fake(async(endpoint)=>endpoint.includes('/oauth/v3/token')?{status:200,body:Buffer.from(JSON.stringify({code:0,access_token:access,refresh_token:refresh,expires_in:7200,refresh_token_expires_in:604800,token_type:'Bearer'}))}:ok({open_id:'long-token-user',name:'Example'}),async()=>{
+  const res=response();await auth.finishLogin({headers:{cookie:stateCookie}},res,new URL(auth.CALLBACK+'&code=long-code&state='+url.searchParams.get('state')));
+  const cookies=res.headers['Set-Cookie'].filter(c=>!c.includes('Max-Age=0'));assert.ok(cookies.every(c=>c.length<4096));assert.ok(cookies.some(c=>c.startsWith('__Host-creator-feishu=chunks.')));
+  const header=cookies.map(c=>c.split(';')[0]).join('; '),saved=await auth.getSession({headers:{cookie:header}},response());assert.equal(saved.accessToken,access);assert.equal(saved.refreshToken,refresh);
+  const missing=cookies.filter(c=>!c.startsWith('__Host-creator-feishu-1=')).map(c=>c.split(';')[0]).join('; ');assert.equal(await auth.getSession({headers:{cookie:missing}},response()),null);
+  const clear=response();auth.logout(clear);assert.ok(clear.headers['Set-Cookie'].filter(c=>c.startsWith('__Host-creator-feishu-')).every(c=>c.includes('Max-Age=0')));
+ });
+});

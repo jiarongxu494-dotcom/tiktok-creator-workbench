@@ -6,6 +6,7 @@ export const FEISHU_ORIGIN:string=process.env.FEISHU_APP_ORIGIN||'https://tiktok
 export const CALLBACK:string=FEISHU_ORIGIN+'/api/feishu?action=callback';
 export const SCOPES:string='offline_access sheets:spreadsheet:read sheets:spreadsheet.meta:read wiki:node:read base:app:create base:app:read base:table:create base:table:read base:field:read base:field:update base:record:read base:record:create base:record:update';
 const SESSION:string='__Host-creator-feishu',STATE:string='__Host-creator-feishu-state';
+const SESSION_PARTS:number=5,PART_SIZE:number=3300;
 interface LoginState {state:string;verifier:string;expiresAt:number}
 export interface FeishuSession {accessToken:string;refreshToken:string;expiresAt:number;refreshExpiresAt:number;openId:string;name:string}
 export function configured():boolean{return !!(process.env.FEISHU_APP_ID&&process.env.FEISHU_APP_SECRET&&process.env.FEISHU_COOKIE_SECRET&&Buffer.from(process.env.FEISHU_COOKIE_SECRET,'base64').length===32);}
@@ -24,7 +25,7 @@ function cookie(res:ServerResponse,name:string,value:string,seconds:number):void
  const existing=res.getHeader('Set-Cookie'),list:string[]=Array.isArray(existing)?existing.map(String):existing?[String(existing)]:[];
  res.setHeader('Set-Cookie',[...list,`${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.max(0,Math.floor(seconds))}`]);
 }
-export function logout(res:ServerResponse):void{cookie(res,SESSION,'',0);cookie(res,STATE,'',0);}
+export function logout(res:ServerResponse):void{cookie(res,SESSION,'',0);cookie(res,STATE,'',0);for(let i:number=0;i<SESSION_PARTS;i++)cookie(res,SESSION+'-'+i,'',0);}
 export function sameOrigin(req:IncomingMessage):void{if(req.headers.origin!==FEISHU_ORIGIN||req.headers['x-workbench-client']!=='tiktok-creator-web')throw Error('请从工作台网页发起飞书操作');}
 export function beginLogin(res:ServerResponse):string{
  key();const state:LoginState={state:randomBytes(32).toString('base64url'),verifier:randomBytes(48).toString('base64url'),expiresAt:Date.now()+600000};
@@ -50,7 +51,18 @@ function tokenSession(value:Record<string,unknown>,prior:Partial<FeishuSession>=
  if(!Number.isFinite(expires)||expires<=0)throw Error('飞书未返回有效授权期限');
  return {accessToken:String(value.access_token),refreshToken:typeof value.refresh_token==='string'?value.refresh_token:prior.refreshToken||'',expiresAt:Date.now()+expires*1000,refreshExpiresAt:Number.isFinite(refreshExpires)&&refreshExpires>0?Date.now()+refreshExpires*1000:prior.refreshExpiresAt||0,openId:prior.openId||'',name:prior.name||''};
 }
-function saveSession(res:ServerResponse,value:FeishuSession):void{const ttl:number=Math.max(value.expiresAt,value.refreshExpiresAt)-Date.now(),encoded:string=seal(value,'session');if(encoded.length>3800)throw Error('飞书授权信息超过会话上限，请联系管理员');cookie(res,SESSION,encoded,Math.min(ttl/1000,30*86400));}
+function saveSession(res:ServerResponse,value:FeishuSession):void{
+ const ttl:number=Math.min((Math.max(value.expiresAt,value.refreshExpiresAt)-Date.now())/1000,30*86400),encoded:string=seal(value,'session');
+ if(encoded.length>16000)throw Error('飞书授权信息超过会话上限，请联系管理员');
+ const parts:number=encoded.length>PART_SIZE?Math.ceil(encoded.length/PART_SIZE):0;
+ cookie(res,SESSION,parts?'chunks.'+parts:encoded,ttl);
+ for(let i:number=0;i<SESSION_PARTS;i++)cookie(res,SESSION+'-'+i,i<parts?encoded.slice(i*PART_SIZE,(i+1)*PART_SIZE):'',i<parts?ttl:0);
+}
+function readSessionCookie(req:IncomingMessage):string{
+ const value:string=readCookie(req,SESSION);if(!value.startsWith('chunks.'))return value;
+ const parts:number=Number(value.slice(7));if(!Number.isInteger(parts)||parts<1||parts>SESSION_PARTS)return 'invalid';
+ return Array.from({length:parts},(_v:unknown,i:number)=>readCookie(req,SESSION+'-'+i)).join('');
+}
 export async function finishLogin(req:IncomingMessage,res:ServerResponse,url:URL):Promise<void>{
  const stored:LoginState=unseal(readCookie(req,STATE),'state') as LoginState,state:string=url.searchParams.get('state')||'';
  cookie(res,STATE,'',0);
@@ -62,7 +74,7 @@ export async function finishLogin(req:IncomingMessage,res:ServerResponse,url:URL
  if(typeof user.open_id!=='string'||!user.open_id)throw Error('未读取到已授权飞书账号');session.openId=user.open_id;session.name=String(user.name||'飞书用户');saveSession(res,session);
 }
 export async function getSession(req:IncomingMessage,res:ServerResponse):Promise<FeishuSession|null>{
- const raw:string=readCookie(req,SESSION);if(!raw||!configured())return null;let session:FeishuSession;
+ const raw:string=readSessionCookie(req);if(!raw||!configured())return null;let session:FeishuSession;
  try{session=unseal(raw,'session') as FeishuSession;}catch{logout(res);return null;}
  if(!session||typeof session.openId!=='string'||!session.openId||typeof session.accessToken!=='string'||!session.accessToken||typeof session.refreshToken!=='string'||!Number.isFinite(session.expiresAt)||!Number.isFinite(session.refreshExpiresAt)){logout(res);return null;}
  if(session.expiresAt>Date.now()+60000)return session;
