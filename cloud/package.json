@@ -2,8 +2,18 @@
   "name": "creator-workbench-web",
   "version": "1.0.0",
   "private": true,
-  "engines": { "node": "22.x" },
-  "dependencies": { "zod": "^4.3.6" },
-  "devDependencies": { "@types/node": "^22.18.6", "typescript": "^5.9.2" },
-  "scripts": { "typecheck": "tsc --noEmit" }
+  "engines": {
+    "node": "22.x"
+  },
+  "dependencies": {
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.6",
+    "typescript": "^5.9.2"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsc --noEmit false --outDir .test-build && node --test tests/*.test.cjs"
+  }
 }

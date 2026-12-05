@@ -1238,13 +1238,26 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
     async function state(){await init();if(!running)job=await D.get('meta','ai-job');return {config:publicConfig(),job,browser:{mode:'cloud',connected:true,name:'云端自动采集 · 无需扩展',pending:null}};}
     const saveJob=()=>D.atomic([{store:'meta',value:{...job,id:'ai-job'}}]);
     async function cloud(action,data,signal){
-      let response;
       const csrf=document.cookie.match(/(?:^|;\s*)suda-csrf-token=([^;]+)/)?.[1]||'';
-      try{response=await fetch((root.CREATOR_CLOUD_URL||location.origin)+'/api/creator/'+action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Workbench-Client':'tiktok-creator-web',...(csrf?{'x-suda-csrf-token':csrf}:{})},body:JSON.stringify(data),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(180000)]):AbortSignal.timeout(180000)});}
-      catch(error){if(signal?.aborted)throw error;throw Object.assign(Error('云端采集连接未完成，请检查网络后重试。'),{pauseBatch:true});}
-      const result=await response.json().catch(()=>null);
-      if(!response.ok||!result?.ok){const message=result?.message||result?.error?.message||'云端返回异常，请稍后重试。';throw Object.assign(Error(message),{pauseBatch:response.status>=500||[401,403,429].includes(response.status)||!result||/云端暂时无法连接 TikTok|AI API 返回 HTTP|AI 服务商：|AI 未返回完整回答/.test(message)});}
-      return result.result;
+      const stage={collect:'主页采集',test:'AI连接测试',judge:'AI判断'}[action]||action;
+      // Collection is safe to retry. Never resend a paid AI request after an uncertain network failure.
+      for(let attempt=0;attempt<(action==='collect'?2:1);attempt++){
+        let response,result;
+        try{
+          response=await fetch((root.CREATOR_CLOUD_URL||location.origin)+'/api/creator/'+action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Workbench-Client':'tiktok-creator-web',...(csrf?{'x-suda-csrf-token':csrf}:{})},body:JSON.stringify(data),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(180000)]):AbortSignal.timeout(180000)});
+          result=await response.json().catch(error=>{if(error instanceof SyntaxError)return null;throw error;});
+        }catch(error){
+          if(signal?.aborted)throw error;
+          if(action==='collect'&&attempt===0){await new Promise(resolve=>setTimeout(resolve,1500));if(signal?.aborted)throw error;continue;}
+          throw Object.assign(Error('工作台云端连接中断（'+stage+'），请确认当前网络能访问本网址后重试。'),{pauseBatch:true});
+        }
+        if(!response.ok||!result?.ok){
+          if(action==='collect'&&attempt===0&&[502,503,504].includes(response.status)){await new Promise(resolve=>setTimeout(resolve,1500));continue;}
+          const message=result?.message||result?.error?.message||('云端返回异常（'+stage+'，HTTP '+response.status+'），请稍后重试。');
+          throw Object.assign(Error(message),{pauseBatch:action!=='collect'||response.status>=500||[401,403,429].includes(response.status)||!result||/云端暂时无法连接 TikTok|^AI[ ：]/.test(message)});
+        }
+        return result.result;
+      }
     }
     async function configure(data){
       await init();if(running)throw Error('请先停止AI判断再修改配置。');
@@ -1493,7 +1506,7 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
  const api={variants,template};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.CreatorImportTemplates=api;
 })(globalThis);
 
-(function(root){root.CreatorHelp=()=>`${root.CreatorStore?.mode==='browser'?'<p class="hint">免安装网页版：上传总表 Excel → 导入名单 → 查重 → AI 判断。首次填写自己的 API 配置；公开主页采集受网络与账号公开状态限制。云端连接或模型不可用时暂停批次，保留已完成结果。名单和结论保存在当前浏览器；清理网站数据或换电脑前导出业务备份。飞书回写请导出 Excel 后导入。</p>':''}<div class="page-head"><div><h1>使用说明</h1><p>先查重 → AI 初筛 → 人工审核 → 建联跟进</p></div></div>
+(function(root){root.CreatorHelp=()=>`${root.CreatorStore?.mode==='browser'?'<p class="hint">免安装网页版：上传总表 Excel → 导入名单 → 查重 → AI 判断。首次填写自己的 API 配置；公开主页采集受网络与账号公开状态限制。主页采集遇临时断线自动重试一次；AI连接失败暂停批次，已完成结果保留。名单和结论保存在当前浏览器；清理网站数据或换电脑前导出业务备份。飞书回写请导出 Excel 后导入。</p>':''}<div class="page-head"><div><h1>使用说明</h1><p>先查重 → AI 初筛 → 人工审核 → 建联跟进</p></div></div>
 <section class="card help-card help-labels"><h2>审核标签：你来决定达人去哪</h2><div class="help-table-wrap"><table><thead><tr><th>标签</th><th>什么意思</th><th>放在哪里</th></tr></thead><tbody>
 <tr><td><span class="badge">待审核</span></td><td>还没人工确认</td><td>每日达人筛选</td></tr>
 <tr><td><span class="badge good">合格</span></td><td>适合当前产品，可以联系</td><td>今日建联名单</td></tr>
@@ -1509,7 +1522,7 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
 <details class="card help-card" open><summary>④ 今日建联名单</summary><ol><li>按日期、性别、语言、审核标签筛选。</li><li>联系后改“已发送”，回复后继续更新；“已申样”自动进入个人库。</li><li>备用产品可输入搜索总表型号；沉睡达人更换型号后，点“重新查重（仅此达人）”，通过再确认。</li></ol><p class="hint">改审核标签自动归位。全选筛选结果包含所有分页，表头勾选只选当前页。</p></details>
 <details class="card help-card"><summary>⑤ 审核不合格达人</summary><ol><li>人工审核不合格：查看原因，误标可撤回。</li><li>查重未通过：查看拦截原因，条件变化后重新查重。</li><li>下次合作：满15天自动回“每日筛选 → 到期待复评”，保留旧 AI 结论；${root.CreatorStore?.mode==='browser'?'网页关闭时下次打开补处理。':'服务关闭时下次启动补处理。'}</li></ol></details>
 <details class="card help-card"><summary>⑥ 数据源、飞书同步与备份</summary><ol><li>${root.CreatorStore?.mode==='browser'?'打开网址即可使用；当前网络需能访问该网址。':'启动“打开改版副本.cmd”，允许网页访问本地网络。'}数据源可按批次查看、导出。</li><li>${root.CreatorStore?.mode==='browser'?'总表手动上传；个人库导出 Excel 后可导入飞书。':'个人库“飞书同步” → 对应字段 → 预览 → 确认。读取总表用于查重，同步用于回写。'}</li><li>侧栏可备份、恢复；误删先看回收站。${root.CreatorStore?.mode==='browser'?'名单和结论保存在各自浏览器，换电脑或清理网站数据前导出业务备份。':'业务数据保存在本机，换电脑需迁移备份。'}</li></ol><p class="hint">总表刷新后需重载；业务记录自动保存。上线表“停用”后不参与参考。</p></details>
-</div><p class="help-updated">说明随功能同步更新 · 2026-12-04</p>`;})(globalThis);
+</div><p class="help-updated">说明随功能同步更新 · 2026-12-05</p>`;})(globalThis);
 
 (function(root){root.CreatorFeishuUI=function({D,C,ui,esc,modal,toast,busy}){
  let state=null,previewToken='',createToken='',mode='existing',accountState=null;

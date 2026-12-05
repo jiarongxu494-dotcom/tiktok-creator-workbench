@@ -12,6 +12,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify model response compatibility and request parameters
+        working-directory: cloud
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
       - name: Verify production page and real public collection
         shell: python
         run: |
