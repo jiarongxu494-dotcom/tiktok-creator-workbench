@@ -50,6 +50,12 @@ jobs:
           assert status == 200, raw.decode('utf-8', errors='replace')[:400]
           assert status == 200 and health.get('ok'), str(health)[:300]
           assert health.get('result', {}).get('revision') == os.environ['GITHUB_SHA'], 'Latest deployment is not ready'
+          req = urllib.request.Request(base + '/api/feishu', data=json.dumps({'action':'account'}).encode(), headers={
+              'Content-Type':'application/json', 'Origin':base, 'X-Workbench-Client':'tiktok-creator-web'})
+          with urllib.request.urlopen(req, timeout=30) as r:
+              feishu = json.load(r)
+          assert feishu.get('ok') and feishu['result']['authenticated'] is False, 'Anonymous Feishu endpoint did not respond safely'
+          assert 'accessToken' not in str(feishu) and 'refreshToken' not in str(feishu)
           start = time.monotonic()
           status, raw = request('/api/creator/collect', {'handle': 'jaxsonsk8s'})
           print('collection HTTP', status)

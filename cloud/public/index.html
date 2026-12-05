@@ -636,11 +636,12 @@ function readRows(buffer,id) {
   const binary=(bytes[0]===0x50&&bytes[1]===0x4b)||(bytes[0]===0xd0&&bytes[1]===0xcf);
   let input=buffer,type='array';
   if(!binary){type='string';if(bytes[0]===0xff&&bytes[1]===0xfe)input=new TextDecoder('utf-16le').decode(bytes);else{try{input=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{input=new TextDecoder('gb18030').decode(bytes);}}}
-  const book=XLSX.read(input,{type,cellDates:false}), rows=[],sheets=[];
-  for(const name of book.SheetNames) {
-    const sheet=book.Sheets[name];
-    // Some exporters incorrectly declare A1:A1. SheetJS XLSX reads actual cells by default.
-    const matrix=XLSX.utils.sheet_to_json(sheet,{header:1,raw:true,defval:'',blankrows:false});
+  const book=XLSX.read(input,{type,cellDates:false});
+  return readMatrices(book.SheetNames.map(name=>({name,matrix:XLSX.utils.sheet_to_json(book.Sheets[name],{header:1,raw:true,defval:'',blankrows:false})})),id);
+}
+function readMatrices(input,id){
+  const rows=[],sheets=[];
+  for(const {name,matrix} of input) {
     if(typeof CreatorTikTokSource!=='undefined')for(let i=0;i<Math.min(40,matrix.length);i++)matrix[i]=CreatorTikTokSource.normalize(matrix[i]);
     if(!matrix.length)continue;
     const norm=v=>String(v||'').toLowerCase().replace(/[\s_（）()]/g,'');
@@ -663,9 +664,9 @@ self.onmessage=async event=>{
   const {id,op,data}=event.data;
   try {
     let result;
-    if(op==='master') {
+    if(op==='master'||op==='master-values') {
       progress(id,'正在解析总表，仅用于本次查重…');
-      const parsed=readRows(data.buffer,id),next=C.masterIndex(parsed.rows);
+      const parsed=op==='master-values'?readMatrices([{name:data.name,matrix:data.matrix}],id):readRows(data.buffer,id),next=C.masterIndex(parsed.rows);
       if(!next.count)throw new Error('总表未读取到有效 Handle，请检查表头及账号列。');
       master=next;
       result={count:master.count,handles:master.handles,stores:master.stores,products:master.products,sheets:parsed.sheets,file:data.name,loadedAt:new Date().toISOString(),personalUpdates:typeof CreatorWorkflows==='undefined'?[]:CreatorWorkflows.progressUpdates(data.people||[],[...master.index.values()].flat(),data.name)};
@@ -1361,12 +1362,181 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
 })(globalThis);
 
 (function(root){
+ 'use strict';
+ const C=root.CreatorCore,NUM=new Set(['GMV','带货销量','平均GMV','粉丝数','平均播放量','近30天视频数']),DATES=new Set(['填写日期','邀约时间','收货日期','发视频日期']);
+ const localFields=()=>Object.keys(C.syncRow({targets:[],match:{}}));
+ const text=v=>v==null?'':Array.isArray(v)?v.map(text).join('；'):typeof v==='object'?v.text||v.name||v.link||v.url||'':String(v);
+ const keyOf=v=>C.creatorIdentity(text(v),'');
+ const normalize=f=>({...f,id:f.field_id,name:f.field_name,nativeType:f.type,type:({1:'text',2:'number',3:'select',4:'select',5:'datetime',13:'phone',15:'url'})[f.type]||'readonly',multiple:f.type===4,options:f.property?.options||[]});
+ const compatible=(local,f)=>NUM.has(local)?['number','text'].includes(f.type):DATES.has(local)?['datetime','text'].includes(f.type):['text','select','url','phone'].includes(f.type);
+ const fingerprint=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
+ function planRows(rows,config,fields,cloud){
+  const byId=new Map(fields.map(f=>[f.id,f])),used=new Set(),index=new Map(),mapping=config.mapping;
+  if(!mapping?.['红人ID']||!mapping?.['状态'])throw Error('请至少对应红人ID和状态');
+  for(const [local,id]of Object.entries(mapping)){if(!localFields().includes(local)||!byId.has(id)||!compatible(local,byId.get(id)))throw Error('字段对应已变化，请重新检测：'+local);if(used.has(id))throw Error('同一飞书字段只能对应一次');used.add(id);}
+  const get=(r,local)=>r.fields[byId.get(mapping[local])?.name];
+  for(const old of cloud){const key=keyOf(get(old,'红人ID'));if(!key)continue;if(index.has(key))throw Error('飞书已有重复达人ID，请先处理：'+key);index.set(key,old);}
+  const creates=[],updates=[],summary=[],options=new Map(),seen=new Set();
+  for(const row of rows){
+   const key=keyOf(row.handle);if(!C.validUsername(key)||seen.has(key))throw Error('个人库达人ID无效或重复：'+row.handle);seen.add(key);
+   const old=index.get(key),values=C.syncRow(row),record={};
+   for(const [local,id]of Object.entries(mapping)){
+    const f=byId.get(id),prior=old?get(old,local):null;let value=values[local];
+    if(value==null||value===''||Array.isArray(value)&&!value.length)continue;
+    if(old&&(['收货日期','发视频日期'].includes(local)||['状态','BD','店铺名称','产品名称','填写日期','邀约时间'].includes(local)&&text(prior)))continue;
+    if(local==='备注'&&text(prior))value=[...new Set((text(prior)+'；'+value).split(/[；\r\n]+/).map(s=>s.trim()).filter(Boolean))].join('；');
+    if(f.type==='select'){
+     const items=Array.isArray(value)?value:['店铺名称','产品名称'].includes(local)?String(value).split('；').filter(Boolean):[String(value)];
+     if(!f.multiple&&items.length>1)throw Error('“'+f.name+'”仅支持单选，请改成文本或多选后同步');
+     for(const item of items)if(!f.options.some(o=>o.name===item)){if(!options.has(id))options.set(id,{field:f,values:[]});if(!options.get(id).values.includes(item))options.get(id).values.push(item);}
+     value=f.multiple?items:items[0];
+    }
+    if(f.type==='number'){value=Number(value);if(!Number.isFinite(value))throw Error('数值无法识别：'+local);}
+    if(f.type==='datetime'){const day=C.date(value);if(!day)throw Error('日期无法识别：'+local);value=Date.parse(day+'T00:00:00+08:00');}
+    if(f.type==='url'){const url=String(value);if(!/^https:\/\//i.test(url))throw Error('链接格式不正确：'+local);value={link:url,text:url};}
+    if(['text','phone'].includes(f.type))value=String(value);
+    if(!old||fingerprint(value)!==fingerprint(prior))record[f.name]=value;
+   }
+   if(Object.keys(record).length)(old?updates:creates).push(old?{record_id:old.record_id,fields:record}:{fields:record});
+   summary.push({handle:key,action:old?(Object.keys(record).length?'更新':'无需变更'):'新增',fields:Object.keys(record)});
+  }
+  return {creates,updates,summary,options:[...options.values()]};
+ }
+ root.addEventListener?.('message',event=>{if(event.origin===root.location?.origin&&event.data?.type==='creator-feishu-auth')root.dispatchEvent(new Event('creator-feishu-connected'));});
+ root.CreatorWebFeishu=function(D){
+  let inspected=null,plan=null,running=false,job=null,creating=false;
+  async function api(action,data={}){
+   const request=async()=>{
+    let response;try{response=await fetch('/api/feishu',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Workbench-Client':'tiktok-creator-web'},body:JSON.stringify({action,...data}),signal:AbortSignal.timeout(65000)});}catch{throw Error('飞书连接中断，操作结果未确认；请检查网络后重新检测，勿重复点击写入');}
+    let result;try{result=await response.json();}catch{throw Error('未收到完整飞书响应，请重新检测连接');}
+    if(!response.ok||!result.ok)throw Error(result.error?.message||'飞书操作未完成');return result.result;
+   };
+   return root.navigator?.locks?root.navigator.locks.request('creator-feishu-session',request):request();
+  }
+  async function connect(){
+   const popup=root.open('about:blank','creator-feishu-login','width=680,height=780');
+   try{const result=await api('connect');if(popup)popup.location.replace(result.url);else root.location.assign(result.url);return {message:'请在飞书窗口确认授权，完成后检测登录账号'};}catch(e){popup?.close();throw e;}
+  }
+  async function account(){return api('account');}
+  async function requireAccount(){const a=await account();if(!a.authenticated)throw Error(a.message||'请先连接飞书');return a;}
+  const config=async()=>await D.get('meta','feishu-mapping')||{id:'feishu-mapping',url:'',mapping:{}};
+  async function inspect({url,tableId}={}){
+   const previous=await config(),a=await requireAccount(),target=String(url||previous.url||'').trim(),resolved=await api('resolve',{url:target,kind:'base'});
+   const data=await api('tables',{baseToken:resolved.token});if(data.has_more)throw Error('此多维表格包含过多数据表，请精简后重试');
+   const tables=data.items||[],selected=tableId||resolved.tableId||tables[0]?.table_id;if(!tables.some(t=>t.table_id===selected))throw Error('链接中的数据表不存在或无权读取');
+   const schema=await api('fields',{baseToken:resolved.token,tableId:selected});if(schema.has_more)throw Error('此数据表超过100列，请精简字段后重试');
+   const fields=(schema.items||[]).map(normalize),mapping={};if(!fields.length)throw Error('未读到飞书字段');
+   for(const local of localFields()){const prior=previous.baseToken===resolved.token&&previous.tableId===selected&&previous.openId===a.openId?previous.mapping?.[local]:null,f=fields.find(f=>f.id===prior)||fields.find(f=>f.name===local);if(f&&compatible(local,f))mapping[local]=f.id;}
+   inspected={url:target,baseToken:resolved.token,tableId:selected,openId:a.openId,tables,fields,mapping,localFields:localFields(),compatibility:Object.fromEntries(localFields().map(k=>[k,fields.filter(f=>compatible(k,f)).map(f=>f.id)])),permission:'已连接 '+a.name+' · 已验证读取；写入遵循该账号的飞书权限',checkedAt:new Date().toISOString()};return inspected;
+  }
+  async function save({mapping,url,tableId}){
+   const target=inspected;if(!target||target.url!==url||target.tableId!==tableId)throw Error('请先检测连接');planRows([], {...target,mapping},target.fields,[]);
+   const saved={...target,mapping,id:'feishu-mapping'};await D.put('meta',saved);plan=null;return saved;
+  }
+  const eligible=async()=>(await D.list('personal')).filter(r=>!r.deletedAt&&C.FOLLOW.includes(r.status)&&root.CreatorWorkflows.activeAudit(r));
+  async function remote(cfg){
+   const records=[],seen=new Set();let pageToken;
+   for(let i=0;i<500;i++){
+    const page=await api('records',{baseToken:cfg.baseToken,tableId:cfg.tableId,...(pageToken?{pageToken}:{})});records.push(...(page.items||[]));
+    if(!page.has_more)return records;
+    if(!page.page_token||seen.has(page.page_token))throw Error('飞书分页未前进，未继续同步');seen.add(page.page_token);pageToken=page.page_token;
+   }throw Error('超过10万条记录，请缩小数据表');
+  }
+  async function preview(){
+   const cfg=await config(),a=await requireAccount();if(cfg.openId!==a.openId)throw Error('账号已变化，请重新检测、保存字段对应');
+   const schema=await api('fields',{baseToken:cfg.baseToken,tableId:cfg.tableId}),fields=(schema.items||[]).map(normalize);if(schema.has_more)throw Error('字段过多，请重新检测');
+   const rows=await eligible();if(!rows.length)throw Error('暂无已申样个人库记录可同步');
+   const cloud=await remote(cfg),p=planRows(rows,cfg,fields,cloud);
+   plan={...p,token:crypto.randomUUID(),config:cfg,owner:a.openId,local:fingerprint(rows),remote:fingerprint(cloud.slice().sort((a,b)=>a.record_id.localeCompare(b.record_id))),schema:fingerprint(schema),createdAt:Date.now()};
+   return {token:plan.token,creates:p.creates.length,updates:p.updates.length,total:rows.length,rows:p.summary.slice(0,20),optionChanges:p.options.map(c=>({field:c.field.name,values:c.values})),url:cfg.url};
+  }
+  async function execute({token}){
+   if(running)throw Error('正在同步，请稍候');const p=plan;if(!p||p.token!==token||Date.now()-p.createdAt>600000)throw Error('预览已失效，请重新预览');
+   running=true;let attempted=false;
+   try{
+    const a=await requireAccount();if(a.openId!==p.owner)throw Error('账号已切换，请重新预览');
+    if(fingerprint(await eligible())!==p.local||fingerprint(await config())!==fingerprint(p.config))throw Error('本地数据或字段对应已变，请重新预览');
+    const schema=await api('fields',{baseToken:p.config.baseToken,tableId:p.config.tableId}),cloud=await remote(p.config);
+    if(fingerprint(schema)!==p.schema||fingerprint(cloud.slice().sort((a,b)=>a.record_id.localeCompare(b.record_id)))!==p.remote)throw Error('飞书数据在预览后已更新，请重新预览');
+    const args={baseToken:p.config.baseToken,tableId:p.config.tableId,expectedOpenId:a.openId};
+    for(const change of p.options){attempted=true;const f=change.field;await api('options',{...args,fieldId:f.id,fieldName:f.name,fieldType:f.nativeType,options:[...f.options.map(o=>({id:o.id,name:o.name,...(o.color!=null?{color:o.color}:{})})),...change.values.map(name=>({name}))]});}
+    for(const [kind,rows]of [['update',p.updates],['create',p.creates]])for(let i=0;i<rows.length;i+=200){attempted=true;await api('write',{...args,kind,records:rows.slice(i,i+200)});}
+    await D.put('meta',{id:'lastSync',time:new Date().toISOString(),count:p.summary.length,url:p.config.url});
+    return {message:`同步完成：更新 ${p.updates.length} 条，新增 ${p.creates.length} 条。`,url:p.config.url};
+   }catch(e){throw Error((attempted?'同步未确认全部完成，请重新预览核对已成功记录后继续：':'')+e.message);}finally{plan=null;running=false;}
+  }
+  function creationFields(){return localFields().map(name=>({field_name:name,type:NUM.has(name)?2:DATES.has(name)?5:name==='状态'||name==='性别'||name==='审核结果'?3:1,...(['状态','性别','审核结果'].includes(name)?{property:{options:(name==='状态'?C.FOLLOW:name==='性别'?C.GENDERS:['合格','暂定','备用产品','待审核','不合格','下次合作']).map(name=>({name}))}}:{})}));}
+  async function intentSave(value){await D.put('meta',{...value,id:'feishu-create-intent'});return value;}
+  async function prepareCreate({name,tableName}){
+   if(creating||running)throw Error('正在同步，请稍候');const a=await requireAccount(),rows=await eligible();if(!rows.length)throw Error('暂无已申样个人库记录可导入');
+   const seen=new Set();for(const row of rows){const key=keyOf(row.handle);if(!C.validUsername(key)||seen.has(key))throw Error('个人库达人ID无效或重复：'+row.handle);seen.add(key);}
+   const prior=await D.get('meta','feishu-create-intent');let p;
+   if(prior&&['creating','uncertain','table-creating'].includes(prior.phase))throw Error('上次创建结果未确认，请先在飞书检查，再粘贴已建表链接同步，避免重复创建');
+   if(prior?.phase==='created'){if(prior.account.openId!==a.openId)throw Error('请连接上次创建表的飞书账号');p=prior;}
+   else{if(!C.clean(name)||name.length>80||!C.clean(tableName)||tableName.length>80)throw Error('请填写80字以内的名称');p=await intentSave({phase:'prepared',token:crypto.randomUUID(),name:C.clean(name),tableName:C.clean(tableName),account:{name:a.name,openId:a.openId},fields:creationFields(),fingerprint:fingerprint(rows),createdAt:Date.now()});}
+   return {token:p.token,resume:p.phase==='created',name:p.name,tableName:p.tableName,account:p.account,total:rows.length,fields:p.fields.map(f=>({name:f.field_name,type:f.type})),rows:rows.slice(0,20).map(r=>({handle:r.handle,name:r.name||'',status:r.status}))};
+  }
+  async function create({token}){
+   if(creating||running)throw Error('正在同步，请稍候');creating=true;let p;
+   try{
+    p=await D.get('meta','feishu-create-intent');if(!p||p.token!==token)throw Error('请重新预览新建表');if(p.phase==='complete')return p.result;
+    if(!['prepared','created'].includes(p.phase))throw Error('创建结果未确认，请在飞书检查后粘贴链接同步');
+    const a=await requireAccount();if(a.openId!==p.account.openId)throw Error('账号已变化，请重新预览');
+    if(p.phase==='prepared'){
+     if(Date.now()-p.createdAt>600000||p.fingerprint!==fingerprint(await eligible()))throw Error('名单已变更或预览已过期，请重新预览');
+     p=await intentSave({...p,phase:'creating'});const result=await api('create-base',{name:p.name,expectedOpenId:a.openId}),app=result.app;
+     if(!app?.app_token||!app.url)throw Error('未收到完整创建结果，请在飞书检查');p=await intentSave({...p,phase:'created',baseToken:app.app_token,url:app.url});
+    }
+    if(!p.tableId){p=await intentSave({...p,phase:'table-creating'});const table=await api('create-table',{baseToken:p.baseToken,name:p.tableName,fields:p.fields,expectedOpenId:a.openId});if(!table.table_id)throw Error('未识别新数据表，请粘贴已建表链接继续');p=await intentSave({...p,phase:'created',tableId:table.table_id,url:p.url.split('?')[0]+'?table='+table.table_id});}
+    const info=await inspect({url:p.url,tableId:p.tableId});await save({mapping:info.mapping,url:info.url,tableId:info.tableId});const next=await preview(),result=await execute({token:next.token});
+    await intentSave({...p,phase:'complete',result});return result;
+   }catch(e){if(p?.phase==='creating')await intentSave({...p,phase:'uncertain'});throw Error((p?.url?'新表地址已保留，可粘贴到现有表继续：'+p.url+'。':'')+e.message);}finally{creating=false;}
+  }
+  async function masterInspect({url}){
+   const a=await requireAccount(),resolved=await api('resolve',{url,kind:'sheet'}),info=await api('sheet-info',{token:resolved.token}),sheets=(info.sheets||[]).filter(s=>s.resource_type==='sheet'||s.grid_properties);
+   const sheet=resolved.sheetId?sheets.find(s=>s.sheet_id===resolved.sheetId):sheets.length===1?sheets[0]:null;
+   if(!sheet)throw Error('请在飞书打开要读取的具体工作表，再复制带 sheet= 的链接');
+   const rows=sheet.grid_properties?.row_count,columns=sheet.grid_properties?.column_count;
+   if(!Number.isInteger(rows)||rows<1||rows>100000||!Number.isInteger(columns)||columns<1||columns>500)throw Error('工作表须在10万行、500列以内');
+   return {token:resolved.token,sheetId:sheet.sheet_id,sheetName:sheet.title||sheet.sheet_id,rows,columns,openId:a.openId,message:'读取权限正常',url};
+  }
+  async function masterRead(p,j){
+   try{
+    const matrix=[];let revision=null;const size=Math.min(200,Math.floor(50000/p.columns));
+    for(let start=1;start<=p.rows;start+=size){const result=await api('values',{token:p.token,sheetId:p.sheetId,start,end:Math.min(p.rows,start+size-1),columns:p.columns}),value=result.valueRange;
+     if(!value||!Array.isArray(value.values))throw Error('飞书未返回完整单元格区域');
+     const r=result.revision??value.revision;if(typeof r==='number'&&Number.isFinite(r)){if(revision!==null&&revision!==r)throw Error('读取期间总表已更新，请重新读取；原总表保留');revision=r;}
+     const chunk=value.values.map(row=>row.map(v=>Array.isArray(v)?v.map(text).join(''):typeof v==='object'&&v!==null?text(v):v));for(let i=0;i<Math.min(size,p.rows-start+1);i++)matrix.push(chunk[i]||[]);
+     Object.assign(j,{state:'reading',percent:Math.floor(Math.min(p.rows,start+size-1)/p.rows*95),text:'正在读取 '+p.sheetName,rowsRead:Math.min(p.rows,start+size-1),totalRows:p.rows});
+    }
+    const final=await api('values',{token:p.token,sheetId:p.sheetId,start:1,end:1,columns:p.columns}),r=final.revision??final.valueRange?.revision;
+    if(revision!==null&&typeof r==='number'&&r!==revision)throw Error('读取期间总表已更新，请重新读取；原总表保留');
+    const a=await requireAccount();if(a.openId!==p.openId)throw Error('读取期间飞书账号已切换，请重新读取');
+    await D.put('meta',{id:'master-source',url:p.url});
+    Object.assign(j,{state:'ready',percent:100,text:'读取完成，正在解析',matrix,info:{fileName:p.sheetName+'（飞书）',sheetName:p.sheetName,readAt:new Date().toISOString(),savedToDisk:false}});
+   }catch(e){Object.assign(j,{state:'error',error:e.message,text:e.message});}
+  }
+  async function master(action,data={}){
+   if(action==='config')return {url:(await D.get('meta','master-source'))?.url||'',saveDirectory:''};
+   if(action==='account')return account();if(action==='connect')return connect();
+   if(action==='inspect')return masterInspect(data);
+   if(action==='start'){if(job&&job.state==='reading')throw Error('总表正在读取，请稍候');const p=await masterInspect(data);job={jobId:crypto.randomUUID(),state:'reading',percent:0,text:'准备读取'};void masterRead(p,job);return {jobId:job.jobId};}
+   if(action==='status'||action==='result'){if(!job||job.jobId!==data.jobId)throw Error('读取任务已失效，请重新读取');if(action==='result'){if(job.state!=='ready')throw Error('总表尚未读完');const result={matrix:job.matrix,info:job.info};job.matrix=null;return result;}const {matrix,info,...status}=job;return status;}
+   throw Error('不支持的总表操作');
+  }
+  async function feishu(action,data={}){const fn=({account,connect,logout:()=>api('logout'),config,inspect,save,preview,execute,'prepare-create':prepareCreate,create})[action];if(!fn)throw Error('不支持的飞书操作');return ['execute','create'].includes(action)&&root.navigator?.locks?root.navigator.locks.request('creator-feishu-mutations',()=>fn(data)):fn(data);}
+  return {master,feishu};
+ };
+ root.CreatorFeishuLogic={normalize,compatible,planRows,fingerprint};
+})(globalThis);
+
+(function(root){
   'use strict';
   const STORES=['meta','batches','candidates','outreach','personal'],INDEXES=['batchId','bucket','audit','addedDate','fingerprint'];
   const NAME='tiktok_creator_web_v1',C=root.CreatorCore;
   const id=()=>crypto.randomUUID(),clone=v=>structuredClone(v),day=()=>C.today();
   const warning='数据仅存当前浏览器；换电脑或清理网站数据前，请导出业务备份。';
-  let connection,opening,ai;
+  let connection,opening,ai,feishu;
   const req=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
   function storeName(name){if(!STORES.includes(name))throw Error('无效的数据类型');return name;}
   async function open(){
@@ -1482,21 +1652,23 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
     });
   }
   async function review(action){await releaseDue();const rows=(await list('candidates','audit','待审核')).filter(r=>r.reviewReturn?.returnedAt);return action==='rows'?rows:{count:rows.length,revision:JSON.stringify(rows.map(r=>[r.id,r.updatedAt,r.match?.status]).sort())};}
-  async function nativeOnly(feature){throw Error(feature+'需授权连接；网页可先手动上传总表，并导出Excel到飞书。');}
-  const D={mode:'browser',BASE:root.location?.origin||'',STORES,open,get,list,atomic,put:(store,value)=>atomic([{store,value}]),backup,status,backups,createBackup,restoreBackup,recycle,restoreItems,review,outreach:(action,data)=>action==='audit'?audit(data):Promise.reject(Error('不支持的操作')),master:()=>nativeOnly('飞书自动读取'),feishu:()=>nativeOnly('飞书实时同步'),ai:(action,data={})=>{ai||=root.CreatorWebAI(D);return ai.call(action,data);}};
+  const D={mode:'browser',BASE:root.location?.origin||'',STORES,open,get,list,atomic,put:(store,value)=>atomic([{store,value}]),backup,status,backups,createBackup,restoreBackup,recycle,restoreItems,review,outreach:(action,data)=>action==='audit'?audit(data):Promise.reject(Error('不支持的操作')),master:(action,data={})=>{feishu||=root.CreatorWebFeishu(D);return feishu.master(action,data);},feishu:(action,data={})=>{feishu||=root.CreatorWebFeishu(D);return feishu.feishu(action,data);},ai:(action,data={})=>{ai||=root.CreatorWebAI(D);return ai.call(action,data);}};
   root.CreatorStore=D;
 })(globalThis);
 </script><script>(function(root){root.CreatorMasterUI=function({D,ui,C,rpc,esc,fmt,modal,toast,busy,render,saveMasterProgress}){
  const $=id=>document.getElementById(id),call=(action,data={})=>D.master(action,data);
- async function open(){const c=await call('config');modal('自动读取飞书总表',`<label class="field">飞书总表链接<input id="master-source-url" type="url" value="${esc(c.url)}"></label><div class="row" style="margin:12px 0"><button data-action="master-inspect">检测读取权限</button><span id="master-source-message" class="hint" role="status">已默认填入原总表链接。</span></div><label class="field">保存到本地文件夹（选填）<input id="master-save-directory" value="${esc(c.saveDirectory||'')}" placeholder="如 D:/达人资料/每日总表；留空只读取"></label><p class="hint">留空：仅载入本次查重，不另存 Excel。填写路径：读取完成后同时保存 Excel。</p><div id="master-read-progress" class="master-read-progress" hidden><progress max="100" value="0" aria-label="总表读取进度"></progress><strong role="status">等待开始…</strong></div>`,`<button class="primary" data-action="master-read-confirm">开始读取</button>`);}
- function values(){return {url:$('master-source-url').value.trim(),saveDirectory:$('master-save-directory').value.trim()};}
+ async function authStatus(){try{const a=await call('account');if($('master-account'))$('master-account').textContent=a.authenticated?'已连接：'+a.name:a.message;}catch(e){if($('master-account'))$('master-account').textContent=e.message;}}
+ async function open(){const c=await call('config'),web=D.mode==='browser';modal('自动读取飞书总表',`${web?'<div class="row"><span id="master-account" class="hint">正在检查连接…</span><button data-action="master-connect">连接飞书</button><button data-action="master-account">检测登录账号</button></div><p class="hint">首次点击连接并授权自己的账号；只读取你有权限的总表。</p>':''}<label class="field">飞书总表链接<input id="master-source-url" type="url" value="${esc(c.url)}" placeholder="打开具体工作表，复制带 sheet= 的飞书链接"></label><div class="row" style="margin:12px 0"><button data-action="master-inspect">检测读取权限</button><span id="master-source-message" class="hint" role="status">${web?'粘贴链接后开始读取；失败时保留原总表。':'已默认填入原总表链接。'}</span></div>${web?'':'<label class="field">保存到本地文件夹（选填）<input id="master-save-directory" value="'+esc(c.saveDirectory||'')+'" placeholder="如 D:/达人资料/每日总表；留空只读取"></label><p class="hint">留空：仅载入本次查重，不另存 Excel。填写路径：读取完成后同时保存 Excel。</p>'}<div id="master-read-progress" class="master-read-progress" hidden><progress max="100" value="0" aria-label="总表读取进度"></progress><strong role="status">等待开始…</strong></div>`,`<button class="primary" data-action="master-read-confirm">开始读取</button>`);if(web)void authStatus();}
+ function values(){return {url:$('master-source-url').value.trim(),saveDirectory:$('master-save-directory')?.value.trim()||''};}
  async function inspect(){const msg=$('master-source-message');msg.textContent='正在检测读取权限…';try{const info=await call('inspect',values());if($('master-source-message'))$('master-source-message').textContent=info.message+' · '+info.sheetName+' · '+fmt(info.rows)+' 行';}catch(e){if($('master-source-message'))$('master-source-message').textContent=e.message;throw e;}}
  function progress(p){for(const id of ['master-read-progress','master-inline-progress']){const el=$(id);if(!el)continue;el.hidden=false;el.classList.add('master-read-progress');el.innerHTML=`<progress max="100" value="${Number(p.percent)||0}" aria-label="总表读取进度"></progress><strong role="status">${esc(p.text)}${p.totalRows?' · '+fmt(p.rowsRead)+' / '+fmt(p.totalRows)+' 行':''}</strong>`;}}
  async function read(){const args=values(),button=document.querySelector('[data-action="master-read-confirm"]');if(button){button.disabled=true;button.textContent='正在读取…';}try{await busy(async()=>{try{progress({percent:1,text:'正在准备读取…'});const {jobId}=await call('start',args);let state;const started=Date.now();do{state=await call('status',{jobId});progress(state);if(state.state==='error')throw Error(state.error||state.text);if(state.state==='ready')break;if(Date.now()-started>600000)throw Error('读取时间较长，请稍后重新打开并重试');await new Promise(r=>setTimeout(r,350));}while(true);
+   if(D.mode==='browser'){const {matrix,info}=await call('result',{jobId});progress({percent:100,text:'正在解析并载入总表…'});const summary=await rpc('master-values',{matrix,name:info.fileName,people:await D.list('personal')});ui.master={...summary,...info,file:info.fileName,loadedAt:info.readAt};await saveMasterProgress(summary);document.getElementById('modal')?.close();await render();toast('飞书总表已载入：'+fmt(summary.count)+' 条合作记录');return;}
    const response=await fetch(D.BASE+'/api/master/result',{method:'POST',headers:{'Content-Type':'application/json','X-Workbench-Client':'tiktok-creator-workbench'},body:JSON.stringify({jobId}),signal:AbortSignal.timeout(120000)});if(!response.ok){const e=await response.json();throw Error(e.message||'总表载入失败');}if(!response.headers.get('content-type')?.includes('spreadsheetml.sheet'))throw Error('未收到完整Excel总表');const encoded=response.headers.get('X-Master-Info');if(!encoded)throw Error('总表信息缺失，请重试');const info=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))));progress({percent:100,text:'正在解析并载入总表…'});const buffer=await response.arrayBuffer(),summary=await rpc('master',{buffer,name:info.fileName,people:await D.list('personal')},[buffer]);ui.master={...summary,...info,file:info.fileName,loadedAt:info.readAt};await saveMasterProgress(summary);document.getElementById('modal')?.close();await render();toast('总表已载入：'+fmt(summary.count)+' 条合作记录'+(info.savedToDisk?'，Excel 已保存':'，本次仅读取'));}
    catch(e){progress({percent:0,text:'读取未完成：'+e.message});throw e;}
   },'正在读取最新总表…');}finally{if(button){button.disabled=false;button.textContent='开始读取';}}}
- async function handle(action){if(action==='master-inspect')await inspect();else if(action==='master-read-confirm')await read();else return false;return true;}
+ async function handle(action){if(action==='master-connect'){const r=await call('connect');toast(r.message);}else if(action==='master-account')await authStatus();else if(action==='master-inspect')await inspect();else if(action==='master-read-confirm')await read();else return false;return true;}
+ root.addEventListener?.('creator-feishu-connected',()=>{if($('master-account'))void authStatus();});
  return {open,handle};
 };})(globalThis);
 
@@ -1509,7 +1681,7 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
  const api={variants,template};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.CreatorImportTemplates=api;
 })(globalThis);
 
-(function(root){root.CreatorHelp=()=>`${root.CreatorStore?.mode==='browser'?'<p class="hint">免安装网页版：上传总表 Excel → 导入名单 → 查重 → AI 判断。首次填写自己的 API 配置；公开主页采集受网络与账号公开状态限制。主页采集遇临时断线自动重试一次；AI连接失败暂停批次，已完成结果保留。名单和结论保存在当前浏览器；清理网站数据或换电脑前导出业务备份。飞书回写请导出 Excel 后导入。</p>':''}<div class="page-head"><div><h1>使用说明</h1><p>先查重 → AI 初筛 → 人工审核 → 建联跟进</p></div></div>
+(function(root){root.CreatorHelp=()=>`${root.CreatorStore?.mode==='browser'?'<p class="hint">免安装网页版：连接飞书读取总表（或上传 Excel）→ 导入名单 → 查重 → AI 判断。首次填写自己的 API 配置；公开主页采集受网络与账号公开状态限制。主页采集遇临时断线自动重试一次；AI连接失败暂停批次，已完成结果保留。名单和结论保存在当前浏览器；清理网站数据或换电脑前导出业务备份。个人库可映射字段、预览后同步飞书；首次需授权自己的飞书账号。</p>':''}<div class="page-head"><div><h1>使用说明</h1><p>先查重 → AI 初筛 → 人工审核 → 建联跟进</p></div></div>
 <section class="card help-card help-labels"><h2>审核标签：你来决定达人去哪</h2><div class="help-table-wrap"><table><thead><tr><th>标签</th><th>什么意思</th><th>放在哪里</th></tr></thead><tbody>
 <tr><td><span class="badge">待审核</span></td><td>还没人工确认</td><td>每日达人筛选</td></tr>
 <tr><td><span class="badge good">合格</span></td><td>适合当前产品，可以联系</td><td>今日建联名单</td></tr>
@@ -1519,12 +1691,12 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
 <tr><td><span class="badge bad">不合格</span></td><td>不适合合作，填写原因和拦截范围</td><td>审核不合格达人 → 人工审核不合格</td></tr>
 </tbody></table></div><p class="hint">AI 的“优先建联 / 可尝试 / 不建议 / 待核实”是建议。人工审核标签决定名单去向；改标签会自动归位。</p></section>
 <div class="help-grid">
-<details class="card help-card" open><summary>① 每日达人筛选</summary><ol><li>${root.CreatorStore?.mode==='browser'?'上传最新总表 Excel。':'读取飞书总表；失败可导出 Excel 后“手动上传”。'}上线表选填，只读 all_videos。</li><li>填店铺、主产品；需要时添加备用产品。</li><li>导入名单，或“批量粘贴ID” → 预览 → 确认。支持 FastMoss 和 TK 后台抓取 CSV，原表头可直接导入。</li><li>点“开始查重匹配”，再做 AI 判断、人工审核。</li></ol><p class="hint">批次可重命名。“到期待复评”汇集满15天的下次合作达人，重新载入总表查重即可。TK 的粉丝画像是受众信息；数据周期以后台筛选为准。</p></details>
+<details class="card help-card" open><summary>① 每日达人筛选</summary><ol><li>${root.CreatorStore?.mode==='browser'?'点“自动读取飞书总表” → 连接飞书 → 粘贴具体工作表链接 → 开始读取，也可手动上传 Excel。':'读取飞书总表；失败可导出 Excel 后“手动上传”。'}上线表选填，只读 all_videos。</li><li>填店铺、主产品；需要时添加备用产品。</li><li>导入名单，或“批量粘贴ID” → 预览 → 确认。支持 FastMoss 和 TK 后台抓取 CSV，原表头可直接导入。</li><li>点“开始查重匹配”，再做 AI 判断、人工审核。</li></ol><p class="hint">批次可重命名。“到期待复评”汇集满15天的下次合作达人，重新载入总表查重即可。TK 的粉丝画像是受众信息；数据周期以后台筛选为准。</p></details>
 <details class="card help-card" open><summary>② 查重结果与规则</summary><dl class="help-definitions"><dt>符合去重 / 沉睡达人</dt><dd>可继续审核；沉睡达人需确认是否值得重新合作。</dd><dt>需核实 / 查重未通过</dt><dd>看原因，补资料或等保护期结束后再查。</dd></dl><ul><li>按账号、店铺、型号、资源归属查重；AD600S 与 ArtiDiag600S 同型号。同批重复保留首条。</li><li>未回复：总表邀约满15天、本机发送满14天可重评；同店铺有效互动3个月内保护原BD。</li><li>旧同型号合作拦截；其他型号可复评。上线日不等于最近成交日；人工不合格按指定范围拦截。</li></ul></details>
 <details class="card help-card" open><summary>③ AI 判断</summary><ol><li>${root.CreatorStore?.mode==='browser'?'填写自己的 API 地址、模型和 Key → 测试连接。不清楚怎么填，在“API 设置”下方复制询问指令，发给自己的 AI 工具。模型须支持图片；无需扩展或原电脑。':'首次配置 API，加载副本扩展并连接；填写指引和询问指令在“API 设置”下方。'}</li><li>筛选待审核达人 → “AI判断” → 填产品要求，共同限制选填。</li><li>看结论、证据，再选择人工审核标签。</li></ol><p class="hint">改要求保留旧结论。单人重判只处理本人；“全部重新判断”处理当前筛选内待审核达人。详情可编辑、补封面，图片点击放大；AI依据简介、标题、封面初筛。</p></details>
 <details class="card help-card" open><summary>④ 今日建联名单</summary><ol><li>按日期、性别、语言、审核标签筛选。</li><li>联系后改“已发送”，回复后继续更新；“已申样”自动进入个人库。</li><li>备用产品可输入搜索总表型号；沉睡达人更换型号后，点“重新查重（仅此达人）”，通过再确认。</li></ol><p class="hint">改审核标签自动归位。全选筛选结果包含所有分页，表头勾选只选当前页。</p></details>
 <details class="card help-card"><summary>⑤ 审核不合格达人</summary><ol><li>人工审核不合格：查看原因，误标可撤回。</li><li>查重未通过：查看拦截原因，条件变化后重新查重。</li><li>下次合作：满15天自动回“每日筛选 → 到期待复评”，保留旧 AI 结论；${root.CreatorStore?.mode==='browser'?'网页关闭时下次打开补处理。':'服务关闭时下次启动补处理。'}</li></ol></details>
-<details class="card help-card"><summary>⑥ 数据源、飞书同步与备份</summary><ol><li>${root.CreatorStore?.mode==='browser'?'打开网址即可使用；当前网络需能访问该网址。':'启动“打开改版副本.cmd”，允许网页访问本地网络。'}数据源可按批次查看、导出。</li><li>${root.CreatorStore?.mode==='browser'?'总表手动上传；个人库导出 Excel 后可导入飞书。':'个人库“飞书同步” → 对应字段 → 预览 → 确认。读取总表用于查重，同步用于回写。'}</li><li>侧栏可备份、恢复；误删先看回收站。${root.CreatorStore?.mode==='browser'?'名单和结论保存在各自浏览器，换电脑或清理网站数据前导出业务备份。':'业务数据保存在本机，换电脑需迁移备份。'}</li></ol><p class="hint">总表刷新后需重载；业务记录自动保存。上线表“停用”后不参与参考。</p></details>
+<details class="card help-card"><summary>⑥ 数据源、飞书同步与备份</summary><ol><li>${root.CreatorStore?.mode==='browser'?'打开网址即可使用；当前网络需能访问该网址。':'启动“打开改版副本.cmd”，允许网页访问本地网络。'}数据源可按批次查看、导出。</li><li>${root.CreatorStore?.mode==='browser'?'个人库“飞书同步” → 连接飞书 → 粘贴多维表格链接 → 检测并对应字段 → 预览 → 确认。支持新建表后导入。':'个人库“飞书同步” → 对应字段 → 预览 → 确认。读取总表用于查重，同步用于回写。'}</li><li>侧栏可备份、恢复；误删先看回收站。${root.CreatorStore?.mode==='browser'?'名单和结论保存在各自浏览器，换电脑或清理网站数据前导出业务备份。':'业务数据保存在本机，换电脑需迁移备份。'}</li></ol><p class="hint">读取总表用于查重，同步用于回写。飞书账号需在应用可用范围内，并拥有目标表权限。总表刷新后需重载；业务记录自动保存。上线表“停用”后不参与参考。</p></details>
 </div><p class="help-updated">说明随功能同步更新 · 2026-12-05</p>`;})(globalThis);
 
 (function(root){root.CreatorFeishuUI=function({D,C,ui,esc,modal,toast,busy}){
@@ -1533,7 +1705,7 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
  const accountText=()=>accountState?.authenticated?'当前授权账号：'+(accountState.name||accountState.openId):accountState?.message||'正在检测当前授权的飞书账号…';
  async function detectAccount(){if($('feishu-account'))$('feishu-account').textContent='正在检测当前授权的飞书账号…';try{accountState=await call('account');if($('feishu-account'))$('feishu-account').textContent=accountText();return accountState;}catch(e){if($('feishu-account'))$('feishu-account').textContent=e.message;throw e;}}
  async function settings(){const saved=await call('config');state=saved;mode='existing';modal('飞书同步',`
- <div class="feishu-account"><span id="feishu-account">${esc(accountText())}</span><button type="button" class="small" data-action="feishu-account">检测登录账号</button></div><p class="hint">创建和同步均使用这里的授权账号。</p>
+ <div class="feishu-account"><span id="feishu-account">${esc(accountText())}</span><button type="button" class="small" data-action="feishu-account">检测登录账号</button>${D.mode==='browser'?'<button type="button" class="small" data-action="feishu-connect">连接飞书</button><button type="button" class="small" data-action="feishu-logout">断开连接</button>':''}</div><p class="hint">创建和同步均使用这里的授权账号。</p>
  <div class="feishu-mode-tabs"><button data-action="feishu-mode-existing" class="active">同步到现有表</button><button data-action="feishu-mode-new">新建表并导入</button></div>
  <section id="feishu-existing" class="feishu-panel"><label class="field">飞书多维表格链接<input id="feishu-url" value="${esc(saved.url||'')}" placeholder="粘贴飞书表格链接"></label><div class="row" style="margin-top:12px"><button data-action="feishu-inspect">检测连接并读取字段</button><span id="feishu-message" class="hint">字段对应会保存；切换数据表自动重读字段。</span></div><div id="feishu-schema"></div></section>
  <section id="feishu-new" class="feishu-panel" hidden><label class="field">新多维表格名称<input id="feishu-new-name" maxlength="80" value="达人跟进名单_${C.today()}" placeholder="填写新表名称"></label><label class="field" style="margin-top:14px">数据表名称<input id="feishu-new-table" maxlength="80" value="已申样个人库"></label><p class="hint">自动建立个人库字段，导入当前已申样个人库的有效记录；下一步可预览。</p></section>`,
@@ -1545,7 +1717,8 @@ return {ACTIVE,AUDITS,active,planAudit,repairAudits};
  function completed(result){modal('飞书同步完成',`<p>${esc(result.message)}</p><p><a href="${esc(result.url)}" target="_blank" rel="noopener">打开飞书查看 ↗</a></p>`,`<button data-action="feishu-settings">返回飞书管理</button>`);}
  async function preview(){await busy(async()=>{try{const p=await call('preview');previewToken=p.token;modal('飞书同步预览',`<p>本次 ${p.total} 位达人：更新 ${p.updates} 条，新增 ${p.creates} 条。</p><p class="hint">空值不擦除已有资料；飞书已有状态、BD、合作目标及收货/视频日期保留。预览前20位。</p>${p.optionChanges?.length?`<p class="hint">确认后补充单选项：${p.optionChanges.map(c=>esc(c.field)+'：'+esc(c.values.join('、'))).join('；')}。</p>`:''}<div class="sync-preview">${p.rows.map(r=>`<div>@${esc(r.handle)} · ${esc(r.action)} · ${esc(r.fields.join('、'))}</div>`).join('')}</div>`,`<button data-action="feishu-settings">返回飞书管理</button><button class="primary" data-action="feishu-execute">确认同步</button>`);}catch(e){modal('飞书同步未开始',`<p>${esc(e.message)}</p>`,`<button class="primary" data-action="feishu-settings">返回飞书管理</button>`);}},'正在检查飞书字段和现有记录…');}
  async function creationPreview(){await busy(async()=>{const p=await call('prepare-create',{name:$('feishu-new-name').value,tableName:$('feishu-new-table').value});createToken=p.token;modal(p.resume?'继续导入已新建的表':'新建飞书表预览',`<p>账号：${esc(p.account.name||p.account.openId)}</p><p>多维表格：<b>${esc(p.name)}</b><br>数据表：${esc(p.tableName)}<br>本次导入：${p.total} 位达人</p>${p.resume?`<p class="hint">沿用上次已创建的表，继续导入。</p>`:''}<details><summary>自动建立的 ${p.fields.length} 个字段</summary><p class="hint">${p.fields.map(f=>esc(f.name)).join('、')}</p></details><div class="sync-preview">${p.rows.map(r=>`<div>@${esc(r.handle)} · ${esc(r.name)} · ${esc(r.status)}</div>`).join('')}</div>`,`<button data-action="feishu-settings">返回飞书管理</button><button class="primary" data-action="feishu-create-confirm">${p.resume?'确认继续导入':'确认新建并导入'}</button>`);},'正在检测账号并准备新表预览…');}
- async function handle(action){if(action==='feishu-account')await detectAccount();else if(action==='feishu-mode-existing')switchMode('existing');else if(action==='feishu-mode-new')switchMode('new');else if(action==='feishu-inspect')await inspect();else if(action==='feishu-save')await save();else if(action==='feishu-sync'){await save(false);await preview();}else if(action==='feishu-create-preview')await creationPreview();else if(action==='feishu-create-confirm')await busy(async()=>completed(await call('create',{token:createToken})),'正在新建飞书表并导入个人库…');else if(action==='feishu-execute')await busy(async()=>completed(await call('execute',{token:previewToken})),'正在同步到飞书…');else return false;return true;}
+ async function handle(action){if(action==='feishu-connect'){toast((await call('connect')).message);}else if(action==='feishu-logout'){await call('logout');await detectAccount();}else if(action==='feishu-account')await detectAccount();else if(action==='feishu-mode-existing')switchMode('existing');else if(action==='feishu-mode-new')switchMode('new');else if(action==='feishu-inspect')await inspect();else if(action==='feishu-save')await save();else if(action==='feishu-sync'){await save(false);await preview();}else if(action==='feishu-create-preview')await creationPreview();else if(action==='feishu-create-confirm')await busy(async()=>completed(await call('create',{token:createToken})),'正在新建飞书表并导入个人库…');else if(action==='feishu-execute')await busy(async()=>completed(await call('execute',{token:previewToken})),'正在同步到飞书…');else return false;return true;}
+ root.addEventListener?.('creator-feishu-connected',()=>{if($('feishu-account'))void detectAccount().catch(()=>{});});
  return {settings,handle,preview,inspect};
 };})(globalThis);
 
@@ -1811,7 +1984,7 @@ API Key 获取位置：告诉我在哪里查看/创建，或从哪个环境变�
   function refreshNav(){ $('nav').innerHTML=Object.keys(pages).map(k=>`<button data-action="nav" data-page="${k}" class="${ui.page===k?'active':''}">${svg(k)}${pages[k][0]}</button>`).join('');$('crumb').textContent=pages[ui.page][0]; }
   function pageHead(){const p=pages[ui.page],manual=ui.page==='today'&&ui.tab.today==='outreach'?'<button class="primary" data-action="manual-outreach">＋ 手动录入达人</button>':'';return `<div class="page-head"><div><div class="eyebrow">${p[1]}</div><h1>${p[0]}</h1><p>${p[2]}</p></div><div class="actions">${manual}${ui.page==='today'&&ui.tab.today==='personal'?'<button class="primary" data-action="feishu-settings">飞书同步</button>':''}<button data-action="export-results">↓ 导出当前结果</button></div></div>`;}
   function tabs(){const all=ui.page==='today'?[['outreach','建联名单'],['personal','已申样个人库']]:ui.page==='rejected'?[['manual','人工审核不合格'],['blocked','查重未通过'],['next','下次合作']]:ui.page==='sources'?[['imports','每日导入名单'],['outreach','建联名单'],['rejected','不合格名单']]:[];return all.length?`<div class="tabs">${all.map(([id,label])=>`<button data-action="tab" data-tab="${id}" class="${ui.tab[ui.page]===id?'active':''}">${label}</button>`).join('')}</div>`:'';}
-  function masterPanel(){const m=ui.master;return `<div class="file-status">${m?`<span class="filename">${esc(m.file)}</span><span class="muted">${fmt(m.count)} 条记录 · ${fmt(m.handles)} 位达人<br>本次载入 ${esc(new Date(m.loadedAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}))}</span>`:'<span class="muted">本轮尚未载入总表</span>'}</div><div class="row"><button data-action="upload-master">${m?'手动重新上传':'手动上传'}</button>${m?'<button class="ghost" data-action="clear-master">释放</button>':''}</div><div id="master-inline-progress" hidden></div><div class="hint">读取完整总表，包含被筛选隐藏的行。<br>刷新后可再次读取或手动上传。${m?.savedPath?`<br><span title="${esc(m.savedPath)}">已保存：${esc(m.savedPath)}</span>`:''}</div>`;}
+  function masterPanel(){const m=ui.master;return `<div class="file-status">${m?`<span class="filename">${esc(m.file)}</span><span class="muted">${fmt(m.count)} 条记录 · ${fmt(m.handles)} 位达人<br>本次载入 ${esc(new Date(m.loadedAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}))}</span>`:'<span class="muted">本轮尚未载入总表</span>'}</div><div class="row"><button class="primary" data-action="read-master">↻ 自动读取飞书总表</button><button data-action="upload-master">${m?'手动重新上传':'手动上传'}</button>${m?'<button class="ghost" data-action="clear-master">释放</button>':''}</div><div id="master-inline-progress" hidden></div><div class="hint">读取完整总表，包含被筛选隐藏的行。<br>刷新后可再次读取或手动上传。${m?.savedPath?`<br><span title="${esc(m.savedPath)}">已保存：${esc(m.savedPath)}</span>`:''}</div>`;}
   function activeTemplate(){const batch=ui.batches.find(b=>b.id===filters().batchId);return batch?.sourceTemplate||(ui.rows.some(r=>(r.sourceTemplate||C.sourceTemplate(r.raw))==='tiktok-creator')?'tiktok-creator':ui.rows.some(r=>(r.sourceTemplate||C.sourceTemplate(r.raw))==='creator-search')?'creator-search':'shop');}
   function videoSourcePanel(){const s=ui.videoSource;return `<div class="video-source-panel"><strong>上线表（选填）</strong><div class="hint">${s?`${esc(s.file)}<br>${fmt(s.videoCount)} 条可关联视频 · ${fmt(s.handles)} 位达人<br>更新于 ${esc(new Date(s.importedAt).toLocaleString('zh-CN'))}${s.missingIds?` · ${fmt(s.missingIds)} 条缺少有效达人ID，未参与关联`:''}`:'仅读取 all_videos，用于补充历史合作和带货表现。上传后保存，下次可继续使用。'}</div><div class="row"><button data-action="upload-video-source">${s?'更新上线表':'上传上线表'}</button>${s?'<button class="ghost" data-action="remove-video-source">停用</button>':''}</div></div>`;}
   async function loadVideoSource(){const source=await D.get('meta','video-source');if(!source||source.deletedAt){ui.videoSource=null;ui.videoIndex=new Map();return;}if(ui.videoSource?.revision===source.revision)return;const data=await D.get('meta','video-source-index');if(!data||data.revision!==source.revision)throw Error('上线表索引不完整，请重新上传，业务名单已保留');ui.videoIndex=V.index(data.groups);ui.videoSource=source;}

@@ -1,0 +1,53 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto');
+const transport=require('../.test-build/lib/public-https.js');
+const auth=require('../.test-build/lib/feishu-session.js'),handler=require('../.test-build/api/feishu.js').default,{nativeAction}=require('../.test-build/api/feishu.js');
+process.env.FEISHU_APP_ID='test-client';process.env.FEISHU_APP_SECRET='test-server-secret';process.env.FEISHU_COOKIE_SECRET=crypto.randomBytes(32).toString('base64');
+const response=()=>({headers:{},statusCode:200,setHeader(k,v){this.headers[k]=v;},getHeader(k){return this.headers[k];},end(v){this.body=v;}});
+const session=(id='userA')=>({accessToken:'access-'+id,refreshToken:'refresh-'+id,expiresAt:Date.now()+7200000,refreshExpiresAt:Date.now()+86400000,openId:id,name:id});
+const cookieFor=s=>'__Host-creator-feishu='+auth.seal(s,'session');
+const request=(body,sessionValue=session(),origin=auth.FEISHU_ORIGIN)=>({method:'POST',url:'/api/feishu',body,headers:{origin,'x-workbench-client':'tiktok-creator-web',cookie:cookieFor(sessionValue)}});
+const ok=data=>({status:200,body:Buffer.from(JSON.stringify({code:0,data})),contentType:'application/json'});
+async function fake(run,fn){const old=transport.publicHttps;transport.publicHttps=run;try{return await fn();}finally{transport.publicHttps=old;}}
+
+test('encrypted cookies reject tampering and purpose confusion; independent users remain isolated',()=>{
+ const a=auth.seal(session(),'session'),b=auth.seal(session('userB'),'session');assert.equal(auth.unseal(a,'session').openId,'userA');assert.equal(auth.unseal(b,'session').openId,'userB');
+ assert.ok(!a.includes('access-'));assert.throws(()=>auth.unseal(a,'state'));assert.throws(()=>auth.unseal(a.slice(0,-10)+'0123456789','session'));
+});
+test('OAuth uses random state, PKCE and exact callback; mismatched state never exchanges code',async()=>{
+ const res=response(),url=new URL(auth.beginLogin(res)),cookies=res.headers['Set-Cookie'];assert.equal(url.searchParams.get('redirect_uri'),auth.CALLBACK);assert.equal(url.searchParams.get('code_challenge_method'),'S256');assert.equal(url.searchParams.get('client_id'),'test-client');
+ assert.match(cookies[0],/HttpOnly; Secure; SameSite=Lax/);const stateCookie=cookies[0].split(';')[0],stored=auth.unseal(stateCookie.split('=')[1],'state');
+ assert.equal(url.searchParams.get('code_challenge'),crypto.createHash('sha256').update(stored.verifier).digest('base64url'));
+ await fake(()=>{throw Error('must not call');},async()=>{await assert.rejects(auth.finishLogin({headers:{cookie:stateCookie}},response(),new URL(auth.CALLBACK+'&code=code&state=wrong')),/校验失败/);});
+});
+test('OAuth exchange saves HttpOnly encrypted session and sends PKCE verifier only to Feishu',async()=>{
+ const begin=response(),url=new URL(auth.beginLogin(begin)),stateCookie=begin.headers['Set-Cookie'][0].split(';')[0],seen=[];
+ await fake(async(url,opts)=>{seen.push({url,opts});if(url.includes('/oauth/v3/token'))return {status:200,body:Buffer.from(JSON.stringify({code:0,access_token:'new-access',refresh_token:'new-refresh',expires_in:7200,refresh_token_expires_in:604800,token_type:'Bearer'}))};return ok({open_id:'owner',name:'Example'});},async()=>{
+  const res=response();await auth.finishLogin({headers:{cookie:stateCookie}},res,new URL(auth.CALLBACK+'&code=code&state='+url.searchParams.get('state')));
+  const saved=res.headers['Set-Cookie'].find(c=>c.startsWith('__Host-creator-feishu='));assert.ok(saved);assert.ok(!saved.includes('new-access'));assert.equal(auth.unseal(saved.split(';')[0].split('=')[1],'session').openId,'owner');
+ });assert.ok(JSON.parse(seen[0].opts.body).code_verifier);assert.equal(seen[1].opts.headers.Authorization,'Bearer new-access');
+});
+test('account never returns tokens and cross-origin requests cannot read or write',async()=>{
+ await fake(()=>{throw Error('must not call');},async()=>{const res=response();await handler(request({action:'account'}),res);const result=JSON.parse(res.body).result;assert.equal(result.openId,'userA');assert.equal(result.authenticated,true);assert.ok(!res.body.includes('access-userA'));
+  const cross=response();await handler(request({action:'write'},session(),'https://evil.example'),cross);assert.equal(cross.statusCode,400);assert.match(cross.body,/工作台网页/);
+ });
+});
+test('expired token refreshes with rotating credentials; malformed encrypted sessions are rejected',async()=>{
+ await fake(async(url,opts)=>{assert.ok(url.includes('/oauth/v3/token'));assert.equal(JSON.parse(opts.body).refresh_token,'refresh-userA');return {status:200,body:Buffer.from(JSON.stringify({code:0,access_token:'renewed',refresh_token:'rotated',expires_in:7200,refresh_token_expires_in:86400}))};},async()=>{
+  const res=response(),s=await auth.getSession(request({}, {...session(),expiresAt:1}),res);assert.equal(s.accessToken,'renewed');assert.equal(s.refreshToken,'rotated');assert.ok(res.headers['Set-Cookie']);
+ });
+ assert.equal(await auth.getSession({headers:{cookie:cookieFor({...session(),expiresAt:'invalid'})}},response()),null);
+});
+test('writes verify expected account and bounded records before contacting Feishu',async()=>{
+ await fake(()=>{throw Error('must not call');},async()=>{const res=response();await handler(request({action:'write',baseToken:'app',tableId:'tbl',expectedOpenId:'userB',kind:'create',records:[{fields:{id:'sample'}}]}),res);assert.match(res.body,/账号已切换/);
+  const huge=response();await handler(request({action:'write',baseToken:'app',tableId:'tbl',expectedOpenId:'userA',kind:'create',records:Array.from({length:201},()=>({fields:{id:'sample'}}))}),huge);assert.match(huge.body,/格式不正确/);
+ });
+});
+test('native resolver rejects arbitrary hosts and requests bounded computed sheet values',async()=>{
+ await assert.rejects(nativeAction({action:'resolve',url:'https://evil.example/sheets/token',kind:'sheet'},'access'),/飞书/);
+ await assert.rejects(nativeAction({action:'values',token:'a',sheetId:'s',start:1,end:201,columns:20},'access'),/分段/);
+ await fake(async(url,options)=>{assert.equal(new URL(url).hostname,'open.feishu.cn');assert.ok(url.includes('A1%3AT20'));assert.ok(url.includes('valueRenderOption=ToString'));assert.equal(options.headers.Authorization,'Bearer access');return ok({revision:3,valueRange:{values:[['红人ID']]}});},()=>nativeAction({action:'values',token:'a',sheetId:'s',start:1,end:20,columns:20},'access'));
+});
+test('native field updates use PUT and preserve option identifiers',async()=>{
+ await fake(async(url,opts)=>{assert.equal(opts.method,'PUT');assert.equal(JSON.parse(opts.body).property.options[0].id,'opt');return ok({});},()=>nativeAction({action:'options',baseToken:'app',tableId:'tbl',expectedOpenId:'userA',fieldId:'fld',fieldName:'状态',fieldType:3,options:[{id:'opt',name:'已申样'}]},'access'));
+});

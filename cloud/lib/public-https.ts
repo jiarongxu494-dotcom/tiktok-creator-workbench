@@ -19,7 +19,7 @@ export function isPublicAddress(address: string): boolean {
 
 export async function publicHttps(
   rawUrl: string,
-  options: { body?: string; headers?: Record<string, string>; maxBytes?: number; timeout?: number } = {},
+  options: { body?: string; method?: 'GET' | 'POST' | 'PUT'; headers?: Record<string, string>; maxBytes?: number; timeout?: number } = {},
 ): Promise<{ status: number; body: Buffer; contentType: string }> {
   const url: URL = new URL(rawUrl);
   if (url.protocol !== 'https:' || url.username || url.password || url.hash ||
@@ -41,7 +41,7 @@ export async function publicHttps(
         else callback(null, address.address, address.family);
       },
       port: 443, path: url.pathname + url.search,
-      method: options.body === undefined ? 'GET' : 'POST',
+      method: options.method || (options.body === undefined ? 'GET' : 'POST'),
       headers: { Host: url.host, ...options.headers },
     }, (response) => {
       let size: number = 0;
