@@ -8,7 +8,8 @@ export const SCOPES:string='offline_access sheets:spreadsheet:read sheets:spread
 const SESSION:string='__Host-creator-feishu',STATE:string='__Host-creator-feishu-state';
 const SESSION_PARTS:number=5,PART_SIZE:number=3300;
 interface LoginState {state:string;verifier:string;expiresAt:number}
-export interface FeishuSession {accessToken:string;refreshToken:string;expiresAt:number;refreshExpiresAt:number;openId:string;name:string}
+type TokenVersion='v2'|'v3';
+export interface FeishuSession {accessToken:string;refreshToken:string;expiresAt:number;refreshExpiresAt:number;openId:string;name:string;tokenVersion?:TokenVersion}
 type AuthStage='config'|'state'|'token'|'account'|'session';
 export class FeishuAuthError extends Error {
  constructor(public readonly stage:AuthStage,public readonly code:string,message:string){super(message);this.name='FeishuAuthError';}
@@ -49,9 +50,14 @@ export async function feishuJSON(path:string,token:string,body?:unknown,method?:
  if(result.status!==200||value.code!==0){const message:string=typeof value.msg==='string'?value.msg:'请求未完成';throw new FeishuServiceError(`飞书接口 ${String(value.code||result.status)}：${message.replaceAll(token,'[已隐藏]').slice(0,220)}`,typeof value.code==='number'?value.code:result.status);}
  return value.data&&typeof value.data==='object'?value.data as Record<string,unknown>:{};
 }
-async function tokenRequest(body:Record<string,string>):Promise<Record<string,unknown>>{
+async function tokenRequest(body:Record<string,string>,version:TokenVersion='v2'):Promise<Record<string,unknown>>{
  let result:Awaited<ReturnType<typeof publicHttps>>;
- try{result=await publicHttps('https://accounts.feishu.cn/oauth/v3/token',{body:JSON.stringify({client_id:process.env.FEISHU_APP_ID,client_secret:process.env.FEISHU_APP_SECRET,...body}),headers:{'Content-Type':'application/json'},timeout:30000,maxBytes:100000});}
+ // Feishu's obtain-oauth-code documentation pairs this authorize page's PKCE
+ // flow with v2. Do not retry an authorization code against another endpoint.
+ const endpoint:string=version==='v2'?'https://open.feishu.cn/open-apis/authen/v2/oauth/token':'https://accounts.feishu.cn/oauth/v3/token';
+ const fields:Record<string,string>={client_id:process.env.FEISHU_APP_ID||'',client_secret:process.env.FEISHU_APP_SECRET||'',...body};
+ const payload:string=version==='v2'?JSON.stringify(fields):new URLSearchParams(fields).toString();
+ try{result=await publicHttps(endpoint,{body:payload,headers:{'Content-Type':version==='v2'?'application/json; charset=utf-8':'application/x-www-form-urlencoded','Content-Length':String(Buffer.byteLength(payload))},timeout:30000,maxBytes:100000});}
  catch{throw new FeishuAuthError('token','FEISHU_TOKEN_NETWORK','工作台云端连接飞书授权服务失败，请稍后从工作台重新连接。');}
  let value:Record<string,unknown>;
  try{value=JSON.parse(result.body.toString('utf8')) as Record<string,unknown>;if(!value||typeof value!=='object'||Array.isArray(value))throw Error();}
@@ -67,7 +73,7 @@ function tokenSession(value:Record<string,unknown>,prior:Partial<FeishuSession>=
  if(value.token_type&&String(value.token_type).toLowerCase()!=='bearer')throw new FeishuAuthError('token','FEISHU_TOKEN_TYPE','此飞书凭据绑定设备，请通过网页重新授权。');
  const expires:number=Number(value.expires_in),refreshExpires:number=Number(value.refresh_token_expires_in);
  if(!Number.isFinite(expires)||expires<=0)throw new FeishuAuthError('token','FEISHU_TOKEN_EXPIRY','飞书未返回有效授权期限，请重新连接。');
- return {accessToken:String(value.access_token),refreshToken:typeof value.refresh_token==='string'?value.refresh_token:prior.refreshToken||'',expiresAt:Date.now()+expires*1000,refreshExpiresAt:Number.isFinite(refreshExpires)&&refreshExpires>0?Date.now()+refreshExpires*1000:prior.refreshExpiresAt||0,openId:prior.openId||'',name:prior.name||''};
+ return {accessToken:String(value.access_token),refreshToken:typeof value.refresh_token==='string'?value.refresh_token:prior.refreshToken||'',expiresAt:Date.now()+expires*1000,refreshExpiresAt:Number.isFinite(refreshExpires)&&refreshExpires>0?Date.now()+refreshExpires*1000:prior.refreshExpiresAt||0,openId:prior.openId||'',name:prior.name||'',tokenVersion:prior.tokenVersion||'v2'};
 }
 function saveSession(res:ServerResponse,value:FeishuSession):void{
  const ttl:number=Math.min((Math.max(value.expiresAt,value.refreshExpiresAt)-Date.now())/1000,30*86400),encoded:string=seal(value,'session');
@@ -91,7 +97,7 @@ export async function finishLogin(req:IncomingMessage,res:ServerResponse,url:URL
  if(!stored||typeof stored.state!=='string'||typeof stored.verifier!=='string'||typeof stored.expiresAt!=='number'||stored.expiresAt<Date.now()||!state||Buffer.byteLength(state)!==Buffer.byteLength(stored.state)||!timingSafeEqual(Buffer.from(state),Buffer.from(stored.state)))throw new FeishuAuthError('state','FEISHU_STATE_MISMATCH','授权校验失败：已超时或与当前连接不一致。请从工作台重新连接，并使用最后打开的授权窗口。');
  if(url.searchParams.has('error'))throw new FeishuAuthError('state','FEISHU_CONSENT_DENIED','飞书未获得你的授权，可返回工作台重新连接。');
  const code:string=url.searchParams.get('code')||'';if(!code||code.length>4000)throw new FeishuAuthError('token','FEISHU_CODE_MISSING','飞书未返回有效授权码，请从工作台重新连接。');
- const session:FeishuSession=tokenSession(await tokenRequest({grant_type:'authorization_code',code,redirect_uri:CALLBACK,code_verifier:stored.verifier}));
+ const session:FeishuSession=tokenSession(await tokenRequest({grant_type:'authorization_code',code,redirect_uri:CALLBACK,code_verifier:stored.verifier},'v2'),{tokenVersion:'v2'});
  let user:Record<string,unknown>;
  try{user=await feishuJSON('/open-apis/authen/v1/user_info',session.accessToken);}
  catch(error:unknown){const providerCode:number=error instanceof FeishuServiceError?error.providerCode:0;throw new FeishuAuthError('account','FEISHU_ACCOUNT_'+(providerCode||'NETWORK'),'飞书已返回授权，但读取登录账号失败；请从工作台重新连接，再次失败时提供本页排查码。');}
@@ -103,6 +109,6 @@ export async function getSession(req:IncomingMessage,res:ServerResponse):Promise
  if(!session||typeof session.openId!=='string'||!session.openId||typeof session.accessToken!=='string'||!session.accessToken||typeof session.refreshToken!=='string'||!Number.isFinite(session.expiresAt)||!Number.isFinite(session.refreshExpiresAt)){logout(res);return null;}
  if(session.expiresAt>Date.now()+60000)return session;
  if(!session.refreshToken||session.refreshExpiresAt<=Date.now()){logout(res);return null;}
- try{session=tokenSession(await tokenRequest({grant_type:'refresh_token',refresh_token:session.refreshToken}),session);saveSession(res,session);return session;}
+ try{const version:TokenVersion=session.tokenVersion||'v3';session=tokenSession(await tokenRequest({grant_type:'refresh_token',refresh_token:session.refreshToken},version),{...session,tokenVersion:version});saveSession(res,session);return session;}
  catch{logout(res);throw Error('飞书授权已过期，请重新连接飞书；已保存名单保留');}
 }

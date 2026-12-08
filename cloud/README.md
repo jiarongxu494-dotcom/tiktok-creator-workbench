@@ -14,3 +14,5 @@ Vercel 项目根目录选 `cloud`，应用预设选 Other，输出目录为 `pub
 通用源由工作区 `build_vercel_workbench.cjs` 生成，线上验证通过前不将部署状态视为采集成功。
 
 维护校验：`npm test` 检查 Responses/Chat 的 JSON 与事件流、截断回答、服务商错误及旧版请求参数。公开主页连接临时中断会重试一次；付费 AI 请求连接中断后暂停批次，避免自动重复扣费。
+
+飞书授权采用官方文档配套的 authorize v1 + token v2 PKCE 流程，保留随机 state、S256 和服务端应用凭据。依据：[获取授权码](https://open.feishu.cn/document/authentication-management/access-token/obtain-oauth-code.md) 的 PKCE 兼容说明。登录会话记录令牌版本，旧 v3 会话仍按原端点续期；不跨端点重放一次性授权码。回调失败只记录阶段与排查码，不记录授权码、Cookie 或凭据。
