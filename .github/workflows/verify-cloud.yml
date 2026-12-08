@@ -55,7 +55,9 @@ jobs:
           expected = pathlib.Path('cloud/public/index.html').read_bytes()
           deployed_hash = hashlib.sha256(deployed).hexdigest()
           assert status == 200 and deployed_hash == hashlib.sha256(expected).hexdigest(), 'Production HTML differs from the verified build'
-          assert all(marker in deployed.decode('utf-8') for marker in ['产品要求库', 'ai-content-preference', 'ai-min-avg-views', '标记日期起', '自动读取飞书总表'])
+          markers = ['产品要求库', 'ai-content-preference', 'ai-min-avg-views', '按标记日期查看', '自动读取飞书总表']
+          missing = [marker for marker in markers if marker not in deployed.decode('utf-8')]
+          assert not missing, 'Missing production features: ' + str(missing)
           print(json.dumps({'deployedHtmlSha256': deployed_hash, 'features': health['result']['features'], 'sourceHtmlMatched': True}))
           req = urllib.request.Request(base + '/api/feishu', data=json.dumps({'action':'account'}).encode(), headers={
               'Content-Type':'application/json', 'Origin':base, 'X-Workbench-Client':'tiktok-creator-web'})
