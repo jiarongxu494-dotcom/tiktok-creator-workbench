@@ -62,3 +62,29 @@ test('documented long OAuth tokens fit secure cookies and missing or altered par
   const clear=response();auth.logout(clear);assert.ok(clear.headers['Set-Cookie'].filter(c=>c.startsWith('__Host-creator-feishu-')).every(c=>c.includes('Max-Age=0')));
  });
 });
+
+async function callbackFailure({cookie=true,tokenReply,userReply}={}){
+ const begin=response(),url=new URL(auth.beginLogin(begin)),stateCookie=begin.headers['Set-Cookie'][0].split(';')[0],res=response(),logs=[];
+ const warn=console.warn;console.warn=value=>logs.push(JSON.parse(value));
+ try{await fake(async endpoint=>endpoint.includes('/oauth/v3/token')?tokenReply:userReply,()=>handler({method:'GET',url:auth.CALLBACK+'&code=private-authorization-code&state='+url.searchParams.get('state'),headers:{cookie:cookie?stateCookie:''}},res));}
+ finally{console.warn=warn;}
+ return {res,logs};
+}
+
+test('callback identifies a missing login cookie without exposing the authorization URL',async()=>{
+ const {res,logs}=await callbackFailure({cookie:false});assert.equal(res.statusCode,400);assert.match(res.body,/FEISHU_STATE_MISSING/);assert.match(res.body,/同一浏览器/);assert.ok(!res.body.includes('private-authorization-code'));assert.deepEqual(logs,[{event:'feishu-oauth-callback-failed',stage:'state',code:'FEISHU_STATE_MISSING'}]);
+});
+
+test('callback preserves a safe Feishu token rejection code and never echoes provider payloads',async()=>{
+ const {res,logs}=await callbackFailure({tokenReply:{status:400,body:Buffer.from(JSON.stringify({code:20049,error_description:'<script>private-authorization-code test-server-secret</script>',access_token:'must-not-display'}))}});
+ assert.equal(res.statusCode,400);assert.match(res.body,/FEISHU_TOKEN_20049/);assert.match(res.body,/安全校验/);for(const secret of ['private-authorization-code','test-server-secret','must-not-display'])assert.ok(!res.body.includes(secret)&&!JSON.stringify(logs).includes(secret));assert.equal(logs[0].stage,'token');
+});
+
+test('callback distinguishes a failed account lookup after successful token exchange',async()=>{
+ const {res,logs}=await callbackFailure({tokenReply:{status:200,body:Buffer.from(JSON.stringify({code:0,access_token:'private-access',refresh_token:'private-refresh',expires_in:7200,refresh_token_expires_in:604800,token_type:'Bearer'}))},userReply:{status:200,body:Buffer.from(JSON.stringify({code:99991672,msg:'Missing permissions private-access'}))}});
+ assert.equal(res.statusCode,400);assert.match(res.body,/FEISHU_ACCOUNT_99991672/);assert.match(res.body,/读取登录账号失败/);assert.ok(!res.body.includes('private-access')&&!res.body.includes('private-refresh'));assert.equal(logs[0].stage,'account');
+});
+
+test('unexpected callback failures do not reflect raw error messages',()=>{
+ assert.deepEqual(auth.authFailure(Error('<script>secret</script>')),{stage:'session',code:'FEISHU_CALLBACK_UNEXPECTED',message:'飞书登录处理未完成，请返回工作台重新连接；若再次失败，请提供本页排查码。'});
+});

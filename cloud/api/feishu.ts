@@ -1,7 +1,7 @@
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import {z} from 'zod';
 import {feishuRequestSchema,type FeishuRequest} from '../lib/api-interface';
-import {FEISHU_ORIGIN,configured,beginLogin,finishLogin,getSession,logout,sameOrigin,feishuJSON} from '../lib/feishu-session';
+import {FEISHU_ORIGIN,configured,beginLogin,finishLogin,getSession,logout,sameOrigin,feishuJSON,authFailure} from '../lib/feishu-session';
 
 interface ApiRequest extends IncomingMessage {body?:unknown}
 const object=(v:unknown):Record<string,unknown>=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{};
@@ -46,10 +46,11 @@ export default async function handler(req:ApiRequest,res:ServerResponse):Promise
  const send=(status:number,value:unknown):void=>{res.statusCode=status;res.setHeader('Content-Type','application/json; charset=utf-8');res.end(JSON.stringify(value));};
  const url:URL=new URL(req.url||'/',FEISHU_ORIGIN);
  if(req.method==='GET'&&url.searchParams.get('action')==='callback'){
-  let message:string='飞书已连接，可以返回工作台读取或同步。',success:boolean=true;
-  try{await finishLogin(req,res,url);}catch{message='飞书授权未完成，请返回工作台重新连接；检查应用回调地址、使用范围及权限。';success=false;}
+  let message:string='飞书已连接，可以返回工作台读取或同步。',success:boolean=true,reference:string='';
+  try{await finishLogin(req,res,url);}catch(error:unknown){const failure=authFailure(error);message=failure.message;reference=failure.code;success=false;res.statusCode=400;console.warn(JSON.stringify({event:'feishu-oauth-callback-failed',stage:failure.stage,code:failure.code}));}
+  const escape=(value:string):string=>value.replace(/[&<>"']/gu,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]||''));
   res.setHeader('Content-Type','text/html; charset=utf-8');res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
-  res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>飞书连接</title><style>body{font:16px system-ui;max-width:540px;margin:12vh auto;padding:24px}a{color:#6953ce}</style><p>'+message+'</p><a href="/">返回工作台</a><script>if(window.opener){window.opener.postMessage({type:"creator-feishu-auth",success:'+success+'},'+JSON.stringify(FEISHU_ORIGIN)+');'+(success?'window.close();':'')+'}</script></html>');return;
+  res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>飞书连接</title><style>body{font:16px system-ui;max-width:540px;margin:12vh auto;padding:24px;line-height:1.7}a{color:#6953ce}small{color:#667085}</style><h1 style="font-size:22px">'+(success?'飞书已连接':'飞书连接未完成')+'</h1><p>'+escape(message)+'</p>'+(reference?'<p><small>排查码：'+escape(reference)+'</small></p>':'')+'<a href="/">返回工作台</a><script>if(window.opener){window.opener.postMessage({type:"creator-feishu-auth",success:'+success+'},'+JSON.stringify(FEISHU_ORIGIN)+');'+(success?'window.close();':'')+'}</script></html>');return;
  }
  if(req.method!=='POST'){send(405,{ok:false,error:{message:'请从工作台发起飞书操作'}});return;}
  try{
