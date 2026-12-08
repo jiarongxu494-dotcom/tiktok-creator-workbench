@@ -2,6 +2,8 @@
 
 免安装网页版：https://tiktok-creator-workbench-web.vercel.app/
 
+GitHub 原入口：https://jiarongxu494-dotcom.github.io/tiktok-creator-workbench/ ，现在自动进入同一个免安装工作台。两个入口均无需运行 CMD、本机服务或浏览器扩展，使用同一浏览器时沿用相同的网站数据及飞书连接。
+
 ## 使用
 
 1. 用 Edge 或 Chrome 打开网址，连接飞书读取总表（也可上传 Excel），再导入名单、查重。
@@ -10,7 +12,7 @@
 
 名单和判断保存在各自浏览器；Key 仅在当前标签页会话使用。云端无业务数据库，不保存名单；飞书登录凭据存于浏览器加密的 HttpOnly 会话 cookie，仅由服务端解密，API Key 不持久保存。自动采集仅读取 TikTok 公开样本，私密或限制访问账号会显示原因。网络须能连接 Vercel 网址，部分网络下访问需开启 VPN。AI 判断还需要服务商允许当前模型和请求；简单连接测试成功不代表完整图文判断有权限。
 
-原 GitHub Pages 页面及根目录扩展仍保留原本的本机服务版本，不是免安装版入口。
+旧本机数据不会自动迁走或覆盖。首次迁移：旧工作台“导出业务备份” → 网页侧栏“导入业务备份” → 核对后确认，原 AI 判断随备份保留。若网页版已有资料，先导出备份；同编号记录采用导入内容。详细步骤：https://jiarongxu494-dotcom.github.io/tiktok-creator-workbench/?migration=1 。仅首次导出旧数据且旧服务未运行时，需启动原程序一次；日常免启动。
 
 ## 填写自己的 API
 
@@ -23,6 +25,8 @@
 ## 更新
 
 免安装版源码在 `cloud/`，Vercel 项目根目录设为 `cloud`。不提交业务数据库、名单、备份、API Key 或授权文件。
+
+仓库根目录 `index.html` 是固定入口页，目标仅为上述 Vercel 根网址，不转发访问参数或执行本机请求。工作区用 `node build_github_entry.cjs` 从 `workbench/github-entry.html` 构建入口，用 `node build_vercel_workbench.cjs` 构建应用；不要用旧本机版 HTML 覆盖公开入口。根目录旧扩展压缩包仅供原本机版维护，不是网页版依赖。
 
 ## 飞书读取与同步
 

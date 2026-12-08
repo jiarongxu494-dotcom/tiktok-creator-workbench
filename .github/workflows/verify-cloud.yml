@@ -4,13 +4,14 @@ on:
   push:
     paths:
       - 'cloud/**'
+      - 'index.html'
       - '.github/workflows/verify-cloud.yml'
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -86,3 +87,26 @@ jobs:
           assert status == 200 and evidence.get('status') == 'ok', 'Public collection failed: ' + str(result)
           assert evidence.get('handle') == 'jaxsonsk8s' and len(posts) > 0
           assert result['covers'] > 0, 'No cover was retrieved'
+      - name: Verify published GitHub no-launch entry
+        shell: python
+        run: |
+          import hashlib, pathlib, time, urllib.request, os
+          expected = pathlib.Path('index.html').read_bytes()
+          assert b'id="entry-redirect"' in expected, 'Missing no-launch entry'
+          assert b"const destination='https://tiktok-creator-workbench-web.vercel.app/';" in expected
+          url = 'https://jiarongxu494-dotcom.github.io/tiktok-creator-workbench/?release=' + os.environ['GITHUB_SHA']
+          matched = False
+          last_status = 'not checked'
+          for attempt in range(16):
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(url, headers={'Cache-Control':'no-cache'}), timeout=25) as response:
+                      published = response.read()
+                      matched = response.status == 200 and hashlib.sha256(published).digest() == hashlib.sha256(expected).digest()
+                      last_status = str(response.status)
+              except Exception as error:
+                  last_status = type(error).__name__
+              if matched:
+                  break
+              time.sleep(10)
+          assert matched, 'GitHub Pages entry has not updated: ' + last_status
+          print('GitHub Pages no-launch entry matched the verified build; destination is the canonical hosted application.')
