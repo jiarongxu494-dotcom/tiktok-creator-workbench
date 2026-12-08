@@ -119,9 +119,10 @@ export async function judgeCreator(data: JudgeRequest): Promise<CreatorJudgment>
     throw new Error('主页及作品链接与当前达人不一致');
   }
   const { images, ...profile } = data.evidence;
+  const sample = samplePublicVideos(profile.posts.map((post) => ({ ...post, kind: 'video' as const, pinned: post.pinned ?? null, createdAt: null, thumbnail: '', preview: '', coverStatus: '' })));
   const output: unknown = await callCreatorModel(data.config, {
     target: data.target, profile, imported: data.imported || {},
-    viewMetrics: samplePublicVideos(profile.posts.map((post) => ({ ...post, kind: 'video' as const, pinned: post.pinned ?? null, createdAt: null, thumbnail: '', preview: '', coverStatus: '' }))),
+    viewMetrics: { targetCount: 30, minimumCount: 20, count: sample.count, measuredCount: sample.measuredCount, mean: sample.mean, complete: sample.complete },
   }, images);
   const result: CreatorJudgment = judgmentSchema.parse(output);
   const expected: string[] = data.target.productProfiles.map((item) => item.product.toLowerCase());
