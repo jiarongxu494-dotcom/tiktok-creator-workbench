@@ -24,7 +24,7 @@ jobs:
       - name: Verify production page and real public collection
         shell: python
         run: |
-          import json, urllib.request, urllib.error, time, os
+          import json, urllib.request, urllib.error, time, os, hashlib, pathlib
           base = 'https://tiktok-creator-workbench-web.vercel.app'
           def request(path, body=None):
               data = None if body is None else json.dumps(body).encode()
@@ -50,6 +50,13 @@ jobs:
           assert status == 200, raw.decode('utf-8', errors='replace')[:400]
           assert status == 200 and health.get('ok'), str(health)[:300]
           assert health.get('result', {}).get('revision') == os.environ['GITHUB_SHA'], 'Latest deployment is not ready'
+          assert health['result']['sampleTarget'] == 30 and health['result']['sampleMinimum'] == 20
+          status, deployed = request('/')
+          expected = pathlib.Path('cloud/public/index.html').read_bytes()
+          deployed_hash = hashlib.sha256(deployed).hexdigest()
+          assert status == 200 and deployed_hash == hashlib.sha256(expected).hexdigest(), 'Production HTML differs from the verified build'
+          assert all(marker in deployed.decode('utf-8') for marker in ['产品要求库', 'ai-content-preference', 'ai-min-avg-views', '标记日期起', '自动读取飞书总表'])
+          print(json.dumps({'deployedHtmlSha256': deployed_hash, 'features': health['result']['features'], 'sourceHtmlMatched': True}))
           req = urllib.request.Request(base + '/api/feishu', data=json.dumps({'action':'account'}).encode(), headers={
               'Content-Type':'application/json', 'Origin':base, 'X-Workbench-Client':'tiktok-creator-web'})
           with urllib.request.urlopen(req, timeout=30) as r:
