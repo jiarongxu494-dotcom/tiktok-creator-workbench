@@ -1,5 +1,6 @@
 import type { PublicEvidence, PublicVideo } from './creator.types';
 import { publicHttps } from './public-https';
+import { parsePublicProfileVideos, samplePublicVideos } from './creator-sample';
 
 export const objectValue = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : {};
@@ -22,7 +23,7 @@ export function parseCreatorEmbed(html: string, handle: string): PublicEvidence 
   const videos: unknown[] = Array.isArray(page.videoList) ? page.videoList : [];
   const seen: Set<string> = new Set();
   const posts: PublicVideo[] = [];
-  for (const raw of videos.slice(0, 24)) {
+  for (const raw of videos) {
     const video: Record<string, unknown> = objectValue(raw);
     const id: string = String(video.id || '');
     if (!/^\d{10,30}$/u.test(id) || seen.has(id) || video.privateItem === true ||
@@ -36,19 +37,14 @@ export function parseCreatorEmbed(html: string, handle: string): PublicEvidence 
     });
   }
   if (!posts.length) throw new Error('未获得该达人的有效公开作品，已跳过；可稍后重试');
-  const measured: PublicVideo[] = posts.filter((post) => post.views !== null);
+  const sample = samplePublicVideos(posts);
   const bio: string = String(user.signature || '').slice(0, 2000);
   const emails: string[] = [...new Set(bio.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gu) || [])];
   return {
     status: 'ok', handle, url: `https://www.tiktok.com/@${handle}`,
     collectedAt: new Date().toISOString(), followers: numeric(user.followerCount), bio, emails,
-    contacts: emails.map((value: string) => ({ type: '邮箱', value })), posts,
-    sample: {
-      selected: posts, available: posts.length, count: measured.length,
-      mean: measured.length === posts.length ?
-        Math.round(measured.reduce((sum: number, post: PublicVideo) => sum + (post.views || 0), 0) / measured.length) : null,
-      complete: false,
-    },
+    contacts: emails.map((value: string) => ({ type: '邮箱', value })), posts: sample.selected,
+    sample,
     images: [], method: 'official-public-creator-embed',
     limitations: [
       `来自 TikTok 官方公开嵌入页的 ${posts.length} 条作品样本；不保证按时间排序或排除置顶。`,
@@ -88,6 +84,22 @@ export async function collectCreator(handle: string): Promise<PublicEvidence> {
     }
     throw failure instanceof Error ? failure : new Error('公开主页读取未完成，请重试');
   }
+  if (evidence.posts.length < 30) {
+    try {
+      const profile = await publicHttps(`https://www.tiktok.com/@${handle}?lang=en`, {
+        headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'en-US,en;q=0.9' }, timeout: 12000, maxBytes: 3000000,
+      });
+      if (profile.status === 200) {
+        const extra = parsePublicProfileVideos(profile.body.toString('utf8'), handle);
+        if (extra.length) {
+          const sample = samplePublicVideos([...extra, ...evidence.posts]);
+          evidence.posts = sample.selected; evidence.sample = sample;
+          evidence.method = 'official-public-profile-and-embed';
+        }
+      }
+    } catch { /* Keep verified embed evidence when the normal public grid is unavailable. */ }
+  }
+  evidence.limitations[0] = `目标取前30条公开视频；本次公开页面实际返回${evidence.sample.count}条。${evidence.sample.complete ? '已达到20条样本。' : '不足20条或播放量不全，均播门槛需核实。'}不保证全部置顶状态可识别。`;
   // Download actual covers now; remote signed URLs expire. Keep browser evidence portable.
   let coverBytes: number = 0;
   for (let offset: number = 0; offset < evidence.posts.length; offset += 4) {

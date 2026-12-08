@@ -24,6 +24,7 @@ export const publicVideoSchema = z.object({
   url: z.string().max(200),
   caption: z.string().max(1600),
   views: z.number().nonnegative().nullable(),
+  pinned: z.boolean().nullable().optional(),
 });
 export const judgmentSchema = z.object({
   decision: z.enum(REVIEW_DECISIONS),
@@ -54,7 +55,7 @@ export const judgeRequestSchema = z.object({
     url: z.string().max(200),
     bio: z.string().max(2000),
     followers: z.number().nonnegative().nullable(),
-    posts: z.array(publicVideoSchema).min(1).max(24),
+    posts: z.array(publicVideoSchema).min(1).max(30),
     limitations: z.array(z.string().max(1000)).max(12),
     images: z.array(z.object({
       label: z.string().max(100),

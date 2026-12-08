@@ -4,8 +4,8 @@ export interface PublicVideo {
   kind: 'video';
   caption: string;
   views: number | null;
-  pinned: null;
-  createdAt: null;
+  pinned: boolean | null;
+  createdAt: number | null;
   thumbnail: string;
   preview: string;
   coverStatus: string;
@@ -26,7 +26,10 @@ export interface PublicEvidence {
     available: number;
     count: number;
     mean: number | null;
-    complete: false;
+    complete: boolean;
+    targetCount?: number;
+    minimumCount?: number;
+    measuredCount?: number;
   };
   images: { label: string; dataUrl: string }[];
   method: string;

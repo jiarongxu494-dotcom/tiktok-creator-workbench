@@ -65,6 +65,11 @@ jobs:
           result = {'health': health.get('result'), 'page': 'loaded', 'status': status,
                     'handle': evidence.get('handle'), 'posts': len(posts),
                     'covers': sum(bool(p.get('thumbnail')) for p in posts),
+                    'sampleCount': evidence.get('sample', {}).get('count'),
+                    'sampleComplete': evidence.get('sample', {}).get('complete'),
+                    'sampleMean': evidence.get('sample', {}).get('mean'),
+                    'collectionMethod': evidence.get('method'),
+                    'limitations': evidence.get('limitations'),
                     'images': len(evidence.get('images', [])),
                     'seconds': round(time.monotonic() - start),
                     'error': body.get('error', {}).get('message')}
